@@ -5,46 +5,52 @@ import {
   CONTEST_TARGET_SOURCES,
   CONTEST_TIE_POLICIES
 } from "./ScContestConstants.js";
+import { ScContestCard } from "./ScContestCard.js";
+import { ScContestRollRelay } from "./ScContestRollRelay.js";
 
 const MAX_REROLLS = 1;
-const QUERY_ID = "sc-more-activities.contestRoll";
+const ROLES = Object.freeze(["initiator", "defender"]);
 
 export class ScContestActivityService {
   static registerQueries() {
-    if (!globalThis.CONFIG?.queries) {
-      return false;
-    }
-    CONFIG.queries[QUERY_ID] = ScContestActivityService.handleContestQuery;
-    return true;
+    return ScContestRollRelay.registerHandler(ScContestActivityService.handleContestQuery);
   }
 
-  static async handleContestQuery(payload = {}) {
-    const activity = await ScContestActivityService.#fromUuid(payload.activityUuid);
-    const defenderDocument = await ScContestActivityService.#fromUuid(payload.defenderUuid);
-    const defender = ScContestActivityService.#defenderFromDocument(defenderDocument);
-    const initiatorActor = ScContestActivityService.#resolveInitiatorActor(activity);
-
-    if (!activity || !initiatorActor || !defender.actor) {
-      return { canceled: true, reason: "invalid-query-payload" };
+  /**
+   * Rolls one participant on this client for another user's contest. The
+   * request carries the roll setup, as the item it came from may already be
+   * spent and gone; the sender is checked against the initiating actor instead.
+   */
+  static async handleContestQuery(request, sender) {
+    const initiator = ScContestActivityService.#subjectFromDocument(
+      await ScContestActivityService.#fromUuid(request.initiatorUuid)
+    );
+    const subject = request.role === "initiator"
+      ? initiator
+      : ScContestActivityService.#subjectFromDocument(await ScContestActivityService.#fromUuid(request.defenderUuid));
+    const isAllowed = ROLES.includes(request.role)
+      && ScContestRollRelay.canRequest(initiator.actor, sender)
+      && Boolean(subject.actor)
+      && ScContestActivityService.#canRollActor(subject.actor);
+    if (!isAllowed) {
+      throw new Error(Constants.localize(
+        "SCMOREACTIVITIES.Activities.ScContest.Error.InvalidRollRequest",
+        "The contest roll request is not valid."
+      ));
     }
 
     try {
-      const result = await ScContestActivityService.#resolveContest(activity, initiatorActor, defender, {
-        activity,
-        remote: true
-      });
-      if (result?.canceled) {
-        return { canceled: true };
-      }
-
-      await ScContestActivityService.#createChatCard(activity, result);
-      return ScContestActivityService.#serializeResult(result);
+      const result = await ScContestActivityService.#rollParticipant(
+        request.role,
+        subject.actor,
+        request.participant,
+        subject,
+        { usage: { activityId: request.activityId ?? null } }
+      );
+      return result.canceled ? { canceled: true } : ScContestRollRelay.serialize(result);
     } catch (error) {
-      Logger.error("Could not resolve remote sc-contest activity.", error);
-      return {
-        canceled: true,
-        error: error?.message ?? String(error)
-      };
+      Logger.error("Could not roll for a remote sc-contest activity.", error);
+      throw error;
     }
   }
 
@@ -58,18 +64,6 @@ export class ScContestActivityService {
     const defender = ScContestActivityService.#resolveDefender(activity, initiatorActor);
     if (defender.canceled) {
       return defender;
-    }
-
-    if (!ScContestActivityService.#canRollActor(defender.actor)) {
-      const remoteResult = await ScContestActivityService.#requestRemoteContest(activity, defender, usageContext);
-      if (remoteResult) {
-        return remoteResult;
-      }
-
-      return ScContestActivityService.#cancel(
-        "SCMOREACTIVITIES.Activities.ScContest.Warning.DefenderPermission",
-        "You do not have permission to roll for the defender."
-      );
     }
 
     try {
@@ -94,25 +88,34 @@ export class ScContestActivityService {
   static async #resolveContest(activity, initiatorActor, defender, usageContext) {
     const tiePolicy = activity?.contest?.tiePolicy ?? CONTEST_TIE_POLICIES.TIE;
     const initiatorSubject = ScContestActivityService.#resolveInitiatorSubject(initiatorActor);
+    // Nobody rolls for a contest the other side cannot answer.
+    for (const actor of [initiatorActor, defender.actor]) {
+      const roller = ScContestRollRelay.rollerFor(actor);
+      if (!roller) {
+        return ScContestActivityService.#rollerUnavailable(actor);
+      }
+      if (!ScContestRollRelay.canAsk(roller)) {
+        return ScContestActivityService.#cancel(
+          "SCMOREACTIVITIES.Activities.ScContest.Warning.QueryPermission",
+          "You need the Query User permission to contest someone else's actor."
+        );
+      }
+    }
     let attempt = 0;
 
     while (attempt <= MAX_REROLLS) {
-      const initiator = await ScContestActivityService.#rollParticipant(
+      const initiator = await ScContestActivityService.#rollForParticipant(
         "initiator",
-        initiatorActor,
-        activity?.contest?.initiator,
-        initiatorSubject,
+        { initiator: initiatorSubject, defender },
         usageContext
       );
       if (initiator.canceled) {
         return initiator;
       }
 
-      const defenderRoll = await ScContestActivityService.#rollParticipant(
+      const defenderRoll = await ScContestActivityService.#rollForParticipant(
         "defender",
-        defender.actor,
-        activity?.contest?.defender,
-        defender,
+        { initiator: initiatorSubject, defender },
         usageContext
       );
       if (defenderRoll.canceled) {
@@ -136,13 +139,11 @@ export class ScContestActivityService {
         activity,
         initiator: {
           ...initiator,
-          ...initiatorIdentity,
-          rollLabel: ScContestActivityService.#rollDescription(initiator.config, initiator.roll)
+          ...initiatorIdentity
         },
         defender: {
           ...defenderRoll,
-          ...defenderIdentity,
-          rollLabel: ScContestActivityService.#rollDescription(defenderRoll.config, defenderRoll.roll)
+          ...defenderIdentity
         },
         outcome,
         attempt
@@ -192,7 +193,7 @@ export class ScContestActivityService {
     return { actor, token };
   }
 
-  static #defenderFromDocument(document) {
+  static #subjectFromDocument(document) {
     if (!document) {
       return { actor: null, token: null };
     }
@@ -211,37 +212,44 @@ export class ScContestActivityService {
     return { actor: null, token: null };
   }
 
-  static async #requestRemoteContest(activity, defender, usageContext) {
-    const gm = ScContestActivityService.#activeGmUser();
-    const activityUuid = activity?.uuid ?? null;
-    const defenderUuid = defender?.token?.document?.uuid ?? defender?.token?.uuid ?? defender?.actor?.uuid ?? null;
-    if (!gm || typeof gm.query !== "function" || !globalThis.CONFIG?.queries?.[QUERY_ID] || !activityUuid || !defenderUuid) {
-      return null;
+  static async #rollForParticipant(role, subjects, usageContext) {
+    const subject = subjects[role];
+    // Chosen for each roll: a player may have left while the other side rolled.
+    const roller = ScContestRollRelay.rollerFor(subject.actor);
+    if (!roller) {
+      return ScContestActivityService.#rollerUnavailable(subject.actor);
+    }
+    const participant = usageContext.activity?.contest?.[role];
+    if (ScContestRollRelay.isCurrentUser(roller)) {
+      return ScContestActivityService.#rollParticipant(role, subject.actor, participant, subject, usageContext);
     }
 
+    const { name } = ScContestActivityService.#participantIdentity(subject);
+    ui.notifications?.info?.(Constants.format(
+      "SCMOREACTIVITIES.Activities.ScContest.Info.WaitingForRoll",
+      { user: roller.name, actor: name },
+      `Waiting for ${roller.name} to roll for ${name}.`
+    ));
+
+    const config = ScContestActivityService.#normalizeParticipant(participant);
+    let reply = null;
     try {
-      const result = await gm.query(QUERY_ID, {
-        activityUuid,
-        defenderUuid,
-        usage: usageContext?.usage ?? {}
-      }, { timeout: 120000 });
-      if (result?.canceled && result.error) {
-        ui.notifications?.warn?.(Constants.format(
-          "SCMOREACTIVITIES.Activities.ScContest.Warning.RemoteFailed",
-          { error: result.error },
-          `Could not request the defender roll: ${result.error}`
-        ));
-      }
-      return result ?? null;
+      reply = await ScContestRollRelay.request(roller, {
+        role,
+        subjects,
+        participant: config,
+        activityId: usageContext.activity?.id ?? null
+      });
     } catch (error) {
       Logger.error("Could not request remote sc-contest roll.", error);
       ui.notifications?.warn?.(Constants.format(
         "SCMOREACTIVITIES.Activities.ScContest.Warning.RemoteFailed",
-        { error: error?.message ?? String(error) },
-        `Could not request the defender roll: ${error?.message ?? String(error)}`
+        { actor: name, error: error?.message ?? String(error) },
+        `Could not request the roll for ${name}: ${error?.message ?? String(error)}`
       ));
-      return null;
+      return { canceled: true, error };
     }
+    return ScContestActivityService.#participantResult(role, config, reply?.roll ?? null, reply?.ability ?? null);
   }
 
   static async #rollParticipant(role, actor, participant = {}, subject = {}, usageContext = {}) {
@@ -261,6 +269,29 @@ export class ScContestActivityService {
     }
 
     const roll = ScContestActivityService.#extractRoll(rolls);
+    return ScContestActivityService.#participantResult(
+      role,
+      config,
+      roll,
+      ScContestActivityService.#rolledAbility(config, actor, roll)
+    );
+  }
+
+  /** The ability behind the roll; a skill check may be made with another one chosen in the dialog. */
+  static #rolledAbility(config, actor, roll) {
+    if (config.rollType === CONTEST_ROLL_TYPES.CUSTOM) {
+      return null;
+    }
+    if (config.rollType !== CONTEST_ROLL_TYPES.SKILL) {
+      return config.ability;
+    }
+    return roll?.data?.abilityId
+      ?? actor?.system?.skills?.[config.skill]?.ability
+      ?? globalThis.CONFIG?.DND5E?.skills?.[config.skill]?.ability
+      ?? null;
+  }
+
+  static #participantResult(role, config, roll, ability = null) {
     if (!roll) {
       return ScContestActivityService.#cancel(
         "SCMOREACTIVITIES.Activities.ScContest.Warning.RollCanceled",
@@ -280,6 +311,7 @@ export class ScContestActivityService {
       canceled: false,
       role,
       config,
+      ability,
       roll,
       total
     };
@@ -529,7 +561,7 @@ export class ScContestActivityService {
   }
 
   static async #createChatCard(activity, result) {
-    const content = await ScContestActivityService.#renderChatContent(result);
+    const content = await ScContestCard.render(result);
     const speaker = ScContestActivityService.#speaker(result.initiator);
     await ChatMessage.create({
       speaker,
@@ -543,71 +575,6 @@ export class ScContestActivityService {
         }
       }
     });
-  }
-
-  static async #renderChatContent(result) {
-    const title = Constants.localize("SCMOREACTIVITIES.Activities.ScContest.Chat.Title", "Contest Result");
-    const initiatorLabel = Constants.localize("SCMOREACTIVITIES.Activities.ScContest.Chat.Initiator", "Initiator");
-    const defenderLabel = Constants.localize("SCMOREACTIVITIES.Activities.ScContest.Chat.Defender", "Defender");
-    const winnerLabel = Constants.localize("SCMOREACTIVITIES.Activities.ScContest.Chat.Winner", "Winner");
-    const tieLabel = Constants.localize("SCMOREACTIVITIES.Activities.ScContest.Chat.Tie", "Tie");
-    const resultLabel = ScContestActivityService.#outcomeLabel(result);
-    const initiator = await ScContestActivityService.#renderParticipant(initiatorLabel, result.initiator);
-    const defender = await ScContestActivityService.#renderParticipant(defenderLabel, result.defender);
-
-    return `
-      <section class="sc-more-activities sc-ma-contest-card">
-        <header>
-          <i class="fa-solid fa-scale-balanced" inert></i>
-          <h3>${ScContestActivityService.#escape(title)}</h3>
-        </header>
-        <div class="sc-ma-contest-participants">
-          ${initiator}
-          ${defender}
-        </div>
-        <div class="sc-ma-contest-outcome">
-          <span>${ScContestActivityService.#escape(result.outcome.tied ? tieLabel : winnerLabel)}</span>
-          <strong>${ScContestActivityService.#escape(resultLabel)}</strong>
-        </div>
-      </section>
-    `;
-  }
-
-  static async #renderParticipant(roleLabel, participant) {
-    const rollBreakdown = await ScContestActivityService.#renderRollBreakdown(participant.roll);
-    return `
-      <div class="sc-ma-contest-participant">
-        <img src="${ScContestActivityService.#escape(participant.image)}" alt="${ScContestActivityService.#escape(participant.name)}">
-        <div class="sc-ma-contest-participant-main">
-          <span>${ScContestActivityService.#escape(roleLabel)}</span>
-          <strong>${ScContestActivityService.#escape(participant.name)}</strong>
-          <small>${ScContestActivityService.#escape(participant.rollLabel)}</small>
-        </div>
-        ${rollBreakdown}
-      </div>
-    `;
-  }
-
-  static #outcomeLabel(result) {
-    if (result.outcome.result === "initiator") {
-      return result.outcome.tied
-        ? Constants.format(
-          "SCMOREACTIVITIES.Activities.ScContest.Chat.TieWinner",
-          { winner: result.initiator.name },
-          `Tie resolved in favor of ${result.initiator.name}.`
-        )
-        : result.initiator.name;
-    }
-    if (result.outcome.result === "defender") {
-      return result.outcome.tied
-        ? Constants.format(
-          "SCMOREACTIVITIES.Activities.ScContest.Chat.TieWinner",
-          { winner: result.defender.name },
-          `Tie resolved in favor of ${result.defender.name}.`
-        )
-        : result.defender.name;
-    }
-    return Constants.localize("SCMOREACTIVITIES.Activities.ScContest.Chat.NoWinner", "No winner.");
   }
 
   static #rollMessage(role, subject, usageContext) {
@@ -639,281 +606,9 @@ export class ScContestActivityService {
       actor,
       token: tokenDocument,
       image,
-      name
+      name,
+      color: ScContestRollRelay.playerFor(actor)?.color?.css ?? null
     };
-  }
-
-  static #rollDescription(config = {}) {
-    if (config.rollType === CONTEST_ROLL_TYPES.SKILL) {
-      return Constants.format(
-        "SCMOREACTIVITIES.Activities.ScContest.Chat.RollDescriptions.Skill",
-        { skill: ScContestActivityService.#skillLabel(config.skill) },
-        `Skill: ${ScContestActivityService.#skillLabel(config.skill)}`
-      );
-    }
-    if (config.rollType === CONTEST_ROLL_TYPES.SAVING_THROW) {
-      return Constants.format(
-        "SCMOREACTIVITIES.Activities.ScContest.Chat.RollDescriptions.SavingThrow",
-        { ability: ScContestActivityService.#abilityLabel(config.ability) },
-        `Saving throw: ${ScContestActivityService.#abilityLabel(config.ability)}`
-      );
-    }
-    if (config.rollType === CONTEST_ROLL_TYPES.CUSTOM) {
-      return Constants.format(
-        "SCMOREACTIVITIES.Activities.ScContest.Chat.RollDescriptions.Custom",
-        { formula: config.formula },
-        `Custom formula: ${config.formula}`
-      );
-    }
-
-    return Constants.format(
-      "SCMOREACTIVITIES.Activities.ScContest.Chat.RollDescriptions.AbilityCheck",
-      { ability: ScContestActivityService.#abilityLabel(config.ability) },
-      `Ability check: ${ScContestActivityService.#abilityLabel(config.ability)}`
-    );
-  }
-
-  static async #renderRollBreakdown(roll) {
-    if (!roll) {
-      return "";
-    }
-    if (typeof roll.render === "function") {
-      try {
-        const rendered = await roll.render();
-        const html = ScContestActivityService.#renderedRollHtml(rendered);
-        if (html) {
-          return ScContestActivityService.#decorateRenderedRoll(html);
-        }
-      } catch (error) {
-        Logger.warn("Could not render native contest roll breakdown.", error);
-      }
-    }
-
-    const rollTotal = Number(roll.total);
-    const part = ScContestActivityService.#rollTooltipPart(roll);
-    if (!part && !Number.isFinite(rollTotal)) {
-      return "";
-    }
-
-    return `
-      <div class="dice-roll sc-ma-contest-dice-roll expanded">
-        <div class="dice-result">
-          ${roll.formula ? `<div class="dice-formula">${ScContestActivityService.#escape(roll.formula)}</div>` : ""}
-          <div class="dice-tooltip-collapser">
-            <div class="dice-tooltip">
-              ${part ?? ""}
-            </div>
-          </div>
-          <h4 class="dice-total">${ScContestActivityService.#escape(Number.isFinite(rollTotal) ? rollTotal : "")}</h4>
-        </div>
-      </div>
-    `;
-  }
-
-  static #renderedRollHtml(rendered) {
-    if (typeof rendered === "string") {
-      return rendered;
-    }
-    if (typeof rendered?.outerHTML === "string") {
-      return rendered.outerHTML;
-    }
-    if (typeof rendered?.[0]?.outerHTML === "string") {
-      return rendered[0].outerHTML;
-    }
-    return "";
-  }
-
-  static #decorateRenderedRoll(html) {
-    const markup = String(html ?? "");
-    const decorated = markup.replace(
-      /<div\s+class=(["'])dice-roll([^"']*)\1([^>]*)>/,
-      (_match, quote, classes, attributes) => {
-        const classList = ScContestActivityService.#safeClassList(`dice-roll ${classes} sc-ma-contest-dice-roll expanded`);
-        const action = /\sdata-action=/.test(attributes) ? "" : ' data-action="expandRoll"';
-        return `<div class=${quote}${classList}${quote}${attributes}${action}>`;
-      }
-    );
-    if (decorated !== markup) {
-      return decorated;
-    }
-    return `<div class="dice-roll sc-ma-contest-dice-roll expanded" data-action="expandRoll">${markup}</div>`;
-  }
-
-  static #rollTooltipPart(roll) {
-    const breakdown = ScContestActivityService.#rollBreakdownEntries(roll);
-    const rolls = [...breakdown.rolls];
-    const rollTotal = Number(roll.total);
-    const constant = Number.isFinite(breakdown.constant) ? breakdown.constant : 0;
-
-    if (constant) {
-      const sign = constant < 0 ? "-" : "+";
-      rolls.push({
-        classes: "constant",
-        result: `<span class="sign">${sign}</span>${ScContestActivityService.#escape(Math.abs(constant))}`
-      });
-    }
-    if (!rolls.length && Number.isFinite(rollTotal)) {
-      rolls.push({
-        classes: "constant",
-        result: ScContestActivityService.#escape(rollTotal)
-      });
-    }
-    if (!rolls.length) {
-      return "";
-    }
-
-    return `
-      <section class="tooltip-part">
-        <div class="dice">
-          <ol class="dice-rolls">
-            ${rolls.map(({ classes, result }) => `<li class="${ScContestActivityService.#escape(classes)}">${result}</li>`).join("")}
-          </ol>
-          <div class="total">
-            <span class="value">${ScContestActivityService.#escape(Number.isFinite(rollTotal) ? rollTotal : "")}</span>
-          </div>
-        </div>
-      </section>
-    `;
-  }
-
-  static #rollBreakdownEntries(roll) {
-    const terms = Array.isArray(roll?.terms) ? roll.terms : [];
-    if (!terms.length) {
-      return ScContestActivityService.#rollBreakdownFromDice(roll);
-    }
-
-    const entries = [];
-    let signedDiceTotal = 0;
-    let numericConstant = 0;
-    let canResolveConstant = true;
-    let operator = "+";
-
-    for (const term of terms) {
-      if (typeof term?.operator === "string") {
-        if (term.operator === "+" || term.operator === "-") {
-          operator = term.operator;
-        } else {
-          canResolveConstant = false;
-        }
-        continue;
-      }
-
-      const sign = operator === "-" ? -1 : 1;
-      if (ScContestActivityService.#isDiceTerm(term)) {
-        if (sign < 0) {
-          entries.push({
-            classes: "constant",
-            result: '<span class="sign">-</span>'
-          });
-        }
-        entries.push(...ScContestActivityService.#dieTooltipRolls(term));
-        const dieTotal = ScContestActivityService.#dieTotal(term);
-        if (Number.isFinite(dieTotal)) {
-          signedDiceTotal += sign * dieTotal;
-        } else {
-          canResolveConstant = false;
-        }
-      } else if (ScContestActivityService.#isNumericTerm(term)) {
-        const value = ScContestActivityService.#numericTermValue(term);
-        if (Number.isFinite(value)) {
-          numericConstant += sign * value;
-        } else {
-          canResolveConstant = false;
-        }
-      }
-    }
-
-    const rollTotal = Number(roll?.total);
-    const constant = canResolveConstant ? numericConstant : NaN;
-    if (!entries.length && Number.isFinite(rollTotal)) {
-      return { rolls: [], constant: rollTotal };
-    }
-    return { rolls: entries, constant };
-  }
-
-  static #rollBreakdownFromDice(roll) {
-    const dice = ScContestActivityService.#rollDiceTerms(roll);
-    const rolls = dice.flatMap((die) => ScContestActivityService.#dieTooltipRolls(die));
-    const diceTotal = dice
-      .map((die) => ScContestActivityService.#dieTotal(die))
-      .filter(Number.isFinite)
-      .reduce((total, value) => total + value, 0);
-    const rollTotal = Number(roll?.total);
-    const constant = Number.isFinite(rollTotal) ? rollTotal - diceTotal : NaN;
-    return { rolls, constant };
-  }
-
-  static #dieTooltipRolls(die) {
-    if (typeof die?.getTooltipData === "function") {
-      const tooltip = die.getTooltipData();
-      if (Array.isArray(tooltip?.rolls)) {
-        return tooltip.rolls.map((roll) => ({
-          classes: ScContestActivityService.#safeClassList(`roll ${roll?.classes ?? ScContestActivityService.#dieClass(die)}`),
-          result: ScContestActivityService.#escape(roll?.result ?? "")
-        }));
-      }
-    }
-
-    const results = Array.isArray(die?.results) ? die.results : [];
-    return results.map((result) => ({
-      classes: ScContestActivityService.#safeClassList([
-        "roll",
-        ScContestActivityService.#dieClass(die),
-        result?.discarded || result?.active === false ? "discarded" : "",
-        result?.rerolled ? "rerolled" : "",
-        result?.exploded ? "exploded" : ""
-      ].filter(Boolean).join(" ")),
-      result: ScContestActivityService.#escape(result?.result ?? result?.value ?? "")
-    }));
-  }
-
-  static #rollDiceTerms(roll) {
-    const dice = Array.isArray(roll?.dice) ? roll.dice : [];
-    const terms = Array.isArray(roll?.terms) ? roll.terms.filter((term) => Array.isArray(term?.results)) : [];
-    return dice.length ? dice : terms;
-  }
-
-  static #isDiceTerm(term) {
-    return Array.isArray(term?.results) || typeof term?.getTooltipData === "function";
-  }
-
-  static #isNumericTerm(term) {
-    return Number.isFinite(Number(term?.number ?? term?.total));
-  }
-
-  static #numericTermValue(term) {
-    return Number(term?.number ?? term?.total);
-  }
-
-  static #dieTotal(die) {
-    const directTotal = Number(die?.total);
-    if (Number.isFinite(directTotal)) {
-      return directTotal;
-    }
-    const results = Array.isArray(die?.results) ? die.results : [];
-    const active = results.filter((result) => result?.active !== false && !result?.discarded && !result?.rerolled);
-    const values = active
-      .map((result) => Number(result?.result ?? result?.value))
-      .filter(Number.isFinite);
-    return values.length ? values.reduce((total, value) => total + value, 0) : NaN;
-  }
-
-  static #dieClass(die) {
-    const faces = Number(die?.faces);
-    if (Number.isFinite(faces)) {
-      return `basicdie d${faces}`;
-    }
-    return "basicdie";
-  }
-
-  static #abilityLabel(ability) {
-    const label = globalThis.CONFIG?.DND5E?.abilities?.[ability]?.label;
-    return label ? game.i18n.localize(label) : String(ability ?? "").toUpperCase();
-  }
-
-  static #skillLabel(skill) {
-    const label = globalThis.CONFIG?.DND5E?.skills?.[skill]?.label;
-    return label ? game.i18n.localize(label) : String(skill ?? "").toUpperCase();
   }
 
   static #canRollActor(actor) {
@@ -929,15 +624,6 @@ export class ScContestActivityService {
     return false;
   }
 
-  static #activeGmUser() {
-    const activeGm = game?.users?.activeGM;
-    if (activeGm?.active && activeGm?.isGM) {
-      return activeGm;
-    }
-    const users = Array.from(game?.users ?? []);
-    return users.find((user) => user?.active && user?.isGM) ?? null;
-  }
-
   static async #fromUuid(uuid) {
     if (!uuid) {
       return null;
@@ -951,24 +637,6 @@ export class ScContestActivityService {
     return null;
   }
 
-  static #serializeResult(result) {
-    return {
-      canceled: false,
-      outcome: {
-        result: result?.outcome?.result ?? "tie",
-        tied: result?.outcome?.tied === true
-      },
-      initiator: {
-        name: result?.initiator?.name ?? "",
-        total: result?.initiator?.total ?? null
-      },
-      defender: {
-        name: result?.defender?.name ?? "",
-        total: result?.defender?.total ?? null
-      }
-    };
-  }
-
   static #speaker({ actor, token } = {}) {
     const tokenDocument = token?.document ?? token ?? null;
     const data = {
@@ -978,6 +646,16 @@ export class ScContestActivityService {
       alias: tokenDocument?.name ?? actor?.name ?? null
     };
     return ChatMessage.implementation?.getSpeaker?.(data) ?? ChatMessage.getSpeaker(data);
+  }
+
+  static #rollerUnavailable(actor) {
+    const name = actor?.name ?? Constants.localize("SCMOREACTIVITIES.Activities.ScContest.Chat.UnknownActor", "Unknown actor");
+    ui.notifications?.warn?.(Constants.format(
+      "SCMOREACTIVITIES.Activities.ScContest.Warning.RollerUnavailable",
+      { actor: name },
+      `No connected user can roll for ${name}.`
+    ));
+    return { canceled: true };
   }
 
   static #cancel(key, fallback) {
@@ -998,13 +676,5 @@ export class ScContestActivityService {
       "\"": "&quot;",
       "'": "&#039;"
     }[char]));
-  }
-
-  static #safeClassList(value) {
-    return String(value ?? "")
-      .split(/\s+/)
-      .map((part) => part.replace(/[^a-zA-Z0-9_-]/g, ""))
-      .filter(Boolean)
-      .join(" ");
   }
 }
