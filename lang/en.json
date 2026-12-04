@@ -37,6 +37,8 @@
   "SCMOREACTIVITIES.Settings.Window.Sections.Diagnostics.Hint": "Applies to this browser only. Every user can change it, including players.",
   "SCMOREACTIVITIES.Settings.CanvasResultCards.Name": "Result chat cards",
   "SCMOREACTIVITIES.Settings.CanvasResultCards.Hint": "Post a chat card summarizing who was moved or teleported, who resisted, and who was out of range.",
+  "SCMOREACTIVITIES.Settings.HideRecallPointHudButton.Name": "Hide the recall point button",
+  "SCMOREACTIVITIES.Settings.HideRecallPointHudButton.Hint": "Remove the Mark as recall point button from the Token HUD. Tokens already marked stay recall points, and turning this off shows the button again.",
   "SCMOREACTIVITIES.Settings.AllowPlayerTokenMovement.Name": "Players may move tokens they do not own",
   "SCMOREACTIVITIES.Settings.AllowPlayerTokenMovement.Hint": "Let players push, pull, and teleport tokens they do not own with movement and teleport activities. The activity's own range, distance, and target limits still apply, and the GM client still executes every move. Turn this off to require token ownership.",
   "SCMOREACTIVITIES.Settings.SupportMenu.Label": "Patreon support",
