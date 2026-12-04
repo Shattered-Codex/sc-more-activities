@@ -1,5 +1,6 @@
 import { Constants } from "../../constants/Constants.js";
 import { Logger } from "../../support/Logger.js";
+import { ScTilePosition } from "../../support/ScTilePosition.js";
 import { ScCanvasActivityService } from "../canvas/ScCanvasActivityService.js";
 import { PORTAL_FLAG_KEY } from "./ScPortalConstants.js";
 import { ScPortalConfig } from "./ScPortalConfig.js";
@@ -620,10 +621,11 @@ export class ScPortalService {
         continue;
       }
       const size = Math.round(radiusPixels * 2);
+      const { x, y, texture } = ScTilePosition.centeredOn(center, size, size);
       tiles.push({
-        texture: { src: image },
-        x: Math.round(center.x - radiusPixels),
-        y: Math.round(center.y - radiusPixels),
+        texture: { src: image, ...texture },
+        x,
+        y,
         width: size,
         height: size,
         // The region is what "hidden" hides, and it exists precisely so the art

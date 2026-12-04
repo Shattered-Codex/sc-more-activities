@@ -54,6 +54,16 @@ const SECTIONS = Object.freeze([
         nameFallback: "Result chat cards",
         hintKey: "SCMOREACTIVITIES.Settings.CanvasResultCards.Hint",
         hintFallback: "Post a chat card summarizing who was moved or teleported, who resisted, and who was out of range."
+      }),
+      Object.freeze({
+        key: SETTINGS_KEYS.HIDE_RECALL_POINT_HUD_BUTTON,
+        type: SETTING_FIELD_TYPES.CHECKBOX,
+        scope: SETTING_SCOPES.WORLD,
+        default: false,
+        nameKey: "SCMOREACTIVITIES.Settings.HideRecallPointHudButton.Name",
+        nameFallback: "Hide the recall point button",
+        hintKey: "SCMOREACTIVITIES.Settings.HideRecallPointHudButton.Hint",
+        hintFallback: "Remove the Mark as recall point button from the Token HUD. Tokens already marked stay recall points, and turning this off shows the button again."
       })
     ])
   }),

@@ -104,6 +104,7 @@ Hooks.once("ready", () => {
   }
 
   Logger.debug(Constants.localize("SCMOREACTIVITIES.Diagnostics.Ready", "Ready."));
+  ScWallCompanions.repairScenes();
   if (publicApi) {
     Hooks.callAll(HOOKS.API_READY, publicApi);
   }
