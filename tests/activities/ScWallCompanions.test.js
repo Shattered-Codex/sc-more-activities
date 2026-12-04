@@ -456,6 +456,19 @@ test("a failed repair loses no tile and succeeds on the next load", async(t) => 
   assert.equal(operations.filter((operation) => operation.action !== "update").length, 0);
 });
 
+test("a repair reads the tiles when its turn in the redraw queue comes", async(t) => {
+  const { scene, walls, operations } = await shiftedWorld(t);
+  // A wall change queued first redraws the group before the repair runs.
+  await scene.updateEmbeddedDocuments("Wall", [{ _id: walls[0].id, c: [0, 10, 100, 10] }]);
+  const repaired = ScWallCompanions.repairScenes([scene]);
+  await settle();
+  await repaired;
+
+  assert.equal(operations.filter((operation) => operation.documentName === "Tile" && operation.action === "update").length, 0);
+  // The redrawn tiles are where the walls now put them.
+  assert.deepEqual(tileStates(scene).map(({ x, y }) => [x, y]).sort((a, b) => a[0] - b[0]), [[50, 10], [150, 0], [250, 0]]);
+});
+
 test("only the active GM on Foundry v14 repairs wall tiles", async(t) => {
   for (const options of [{ isSelf: false }, { generation: 13 }]) {
     const { scene, operations } = await shiftedWorld(t, options);

@@ -126,17 +126,16 @@ export class ScWallCompanions {
       return;
     }
     for (const scene of ScWallCompanions.#documents(scenes)) {
-      try {
-        const updates = ScWallCompanions.#shiftedTileUpdates(scene);
-        if (updates.length) {
-          // Shares the redraw queue so a repair never races a wall change.
-          ScWallCompanions.#queue = ScWallCompanions.#queue
-            .then(() => scene.updateEmbeddedDocuments("Tile", updates, { isUndo: true }))
-            .catch((error) => Logger.warn("Could not move the wall images back onto their walls.", error));
-        }
-      } catch (error) {
-        Logger.warn("Could not check the wall images.", error);
-      }
+      // Shares the redraw queue so a repair never races a wall change, and reads
+      // the tiles only when its turn comes so it never writes a stale position.
+      ScWallCompanions.#queue = ScWallCompanions.#queue
+        .then(async() => {
+          const updates = ScWallCompanions.#shiftedTileUpdates(scene);
+          if (updates.length) {
+            await scene.updateEmbeddedDocuments("Tile", updates, { isUndo: true });
+          }
+        })
+        .catch((error) => Logger.warn("Could not move the wall images back onto their walls.", error));
     }
     await ScWallCompanions.#queue;
   }
