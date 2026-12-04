@@ -1,6 +1,7 @@
 import { Constants } from "../../constants/Constants.js";
 import { Logger } from "../../support/Logger.js";
 import { ScChatRelay } from "../../support/ScChatRelay.js";
+import { ScTilePosition } from "../../support/ScTilePosition.js";
 import { ACTIVITY_TYPES } from "../ActivityTypes.js";
 import { ScUsageScaling } from "../ScUsageScaling.js";
 import { ScCanvasFormula } from "../canvas/ScCanvasFormula.js";
@@ -639,11 +640,12 @@ export class ScRecallPortal {
       return;
     }
     const size = Math.round(radiusPixels * 2);
+    const { x, y, texture } = ScTilePosition.centeredOn(center, size, size);
     try {
       await scene.createEmbeddedDocuments("Tile", [{
-        texture: { src: config.image },
-        x: Math.round(center.x - radiusPixels),
-        y: Math.round(center.y - radiusPixels),
+        texture: { src: config.image, ...texture },
+        x,
+        y,
         width: size,
         height: size,
         hidden: config.visibility === "gm",

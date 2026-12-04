@@ -1,5 +1,6 @@
 import { Constants } from "../../constants/Constants.js";
 import { Logger } from "../../support/Logger.js";
+import { ScTilePosition } from "../../support/ScTilePosition.js";
 
 const COMPANION_SOURCE = "sc-wall-companion";
 // Two segment ends closer than this are treated as the same point, which keeps
@@ -110,6 +111,81 @@ export class ScWallCompanions {
     return { drawings, tiles };
   }
 
+  /**
+   * Moves wall tiles left by older versions of the module back onto their
+   * walls. Those versions sent Foundry v14 a tile's top-left corner, which v14
+   * reads as its centered anchor, so each tile sits up and to the left of its
+   * walls by half its size. Only the position of such a tile changes, in place,
+   * so the tile keeps its id and any other edit. Tiles that Foundry migrated
+   * from v13 keep their corner anchor and are already right. Only the active
+   * GM writes, and a scene with nothing to move is left alone, so a failed
+   * update is simply tried again on the next load.
+   */
+  static async repairScenes(scenes = game?.scenes) {
+    if (game?.users?.activeGM?.isSelf !== true || Number(game?.release?.generation) < 14) {
+      return;
+    }
+    for (const scene of ScWallCompanions.#documents(scenes)) {
+      // Shares the redraw queue so a repair never races a wall change, and reads
+      // the tiles only when its turn comes so it never writes a stale position.
+      ScWallCompanions.#queue = ScWallCompanions.#queue
+        .then(async() => {
+          const updates = ScWallCompanions.#shiftedTileUpdates(scene);
+          if (updates.length) {
+            await scene.updateEmbeddedDocuments("Tile", updates, { isUndo: true });
+          }
+        })
+        .catch((error) => Logger.warn("Could not move the wall images back onto their walls.", error));
+    }
+    await ScWallCompanions.#queue;
+  }
+
+  static #shiftedTileUpdates(scene) {
+    const walls = ScWallCompanions.#documents(scene?.walls);
+    const expectedByGroup = new Map();
+    const expectedTile = (group, wallIds) => {
+      if (!expectedByGroup.has(group)) {
+        const groupWalls = walls.filter((wall) => ScWallCompanions.#visual(wall)?.group === group);
+        const tiles = ScWallCompanions.build(groupWalls).tiles;
+        expectedByGroup.set(group, new Map(tiles.map((tile) => [
+          tile.flags[Constants.MODULE_ID].wallIds.join(","),
+          tile
+        ])));
+      }
+      return expectedByGroup.get(group).get(wallIds.join(","));
+    };
+
+    const updates = [];
+    for (const tile of ScWallCompanions.#documents(scene?.tiles)) {
+      // The stored source is read because a prepared Tile clamps its position to the scene.
+      const data = tile._source ?? tile;
+      const flags = data.flags?.[Constants.MODULE_ID];
+      if (flags?.source !== COMPANION_SOURCE || !flags.group || !Array.isArray(flags.wallIds)) {
+        continue;
+      }
+      const expected = expectedTile(flags.group, flags.wallIds);
+      if (expected && ScWallCompanions.#isShifted(data, expected)) {
+        updates.push({ _id: tile.id, x: expected.x, y: expected.y });
+      }
+    }
+    return updates;
+  }
+
+  /** Whether a stored tile matches its expected tile except for the old half-size shift. */
+  static #isShifted(data, expected) {
+    const anchorX = data.texture?.anchorX ?? 0.5;
+    const anchorY = data.texture?.anchorY ?? 0.5;
+    if (anchorX !== 0.5 || anchorY !== 0.5
+      || data.width !== expected.width || data.height !== expected.height
+      || Math.abs((Number(data.rotation) || 0) - expected.rotation) > 0.01
+      || (data.x === expected.x && data.y === expected.y)) {
+      return false;
+    }
+    // Older versions rounded the corner rather than the center, so allow a pixel.
+    return Math.abs(data.x + (data.width / 2) - expected.x) <= 1
+      && Math.abs(data.y + (data.height / 2) - expected.y) <= 1;
+  }
+
   /** Chains consecutive walls that share an endpoint into one polyline. */
   static paths(walls) {
     const paths = [];
@@ -165,13 +241,14 @@ export class ScWallCompanions {
   static #ringData(path, tile) {
     const xs = path.points.map((point) => point.x);
     const ys = path.points.map((point) => point.y);
-    const x = Math.min(...xs) - (tile.thickness / 2);
-    const y = Math.min(...ys) - (tile.thickness / 2);
+    const minX = Math.min(...xs);
+    const minY = Math.min(...ys);
+    const maxX = Math.max(...xs);
+    const maxY = Math.max(...ys);
     return ScWallCompanions.#tileData(tile, {
-      x,
-      y,
-      width: Math.max(...xs) + (tile.thickness / 2) - x,
-      height: Math.max(...ys) + (tile.thickness / 2) - y,
+      center: { x: (minX + maxX) / 2, y: (minY + maxY) / 2 },
+      width: maxX - minX + tile.thickness,
+      height: maxY - minY + tile.thickness,
       rotation: 0
     });
   }
@@ -181,22 +258,22 @@ export class ScWallCompanions {
     // Images usually carry transparent margins, so the extension lets each one
     // reach past its segment ends and overlap its neighbours.
     const length = Math.hypot(x2 - x1, y2 - y1) + (Number(tile.extension) || 0);
-    // Tiles rotate around their center, so the unrotated box is laid out
-    // centered on the segment midpoint.
+    // Tiles rotate around their center, so the unrotated box is centered on
+    // the segment midpoint.
     return ScWallCompanions.#tileData(tile, {
-      x: ((x1 + x2) / 2) - (length / 2),
-      y: ((y1 + y2) / 2) - (tile.thickness / 2),
+      center: { x: (x1 + x2) / 2, y: (y1 + y2) / 2 },
       width: length,
       height: tile.thickness,
       rotation: (((Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI) + 360) % 360
     });
   }
 
-  static #tileData(tile, { x, y, width, height, rotation }) {
+  static #tileData(tile, { center, width, height, rotation }) {
+    const { x, y, texture } = ScTilePosition.centeredOn(center, width, height);
     return {
-      texture: { src: tile.src },
-      x: Math.round(x),
-      y: Math.round(y),
+      texture: { src: tile.src, ...texture },
+      x,
+      y,
       width: Math.max(1, Math.round(width)),
       height: Math.max(1, Math.round(height)),
       rotation,
