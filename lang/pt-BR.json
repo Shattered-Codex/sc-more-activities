@@ -37,6 +37,8 @@
   "SCMOREACTIVITIES.Settings.Window.Sections.Diagnostics.Hint": "Vale apenas para este navegador. Qualquer usuário pode alterar, inclusive jogadores.",
   "SCMOREACTIVITIES.Settings.CanvasResultCards.Name": "Cards de resultado no chat",
   "SCMOREACTIVITIES.Settings.CanvasResultCards.Hint": "Publica um card no chat resumindo quem foi movido ou teleportado, quem resistiu e quem ficou fora de alcance.",
+  "SCMOREACTIVITIES.Settings.HideRecallPointHudButton.Name": "Ocultar o botão de ponto de regresso",
+  "SCMOREACTIVITIES.Settings.HideRecallPointHudButton.Hint": "Remove o botão Marcar como ponto de regresso do HUD do token. Tokens já marcados continuam sendo pontos de regresso, e desativar esta opção mostra o botão de novo.",
   "SCMOREACTIVITIES.Settings.AllowPlayerTokenMovement.Name": "Jogadores podem mover tokens que não possuem",
   "SCMOREACTIVITIES.Settings.AllowPlayerTokenMovement.Hint": "Permite que jogadores empurrem, puxem e teleportem tokens que não possuem com atividades de movimento e teleporte. Os limites de alcance, distância e alvos da própria atividade continuam valendo, e o cliente do GM continua executando cada movimento. Desative para exigir posse do token.",
   "SCMOREACTIVITIES.Settings.SupportMenu.Label": "Apoio via Patreon",

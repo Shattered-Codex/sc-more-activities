@@ -3,6 +3,7 @@ export const SETTINGS_KEYS = Object.freeze({
   DISABLED_ACTIVITY_TYPES: "disabledActivityTypes",
   CANVAS_RESULT_CARDS: "canvasResultCards",
   ALLOW_PLAYER_TOKEN_MOVEMENT: "allowPlayerTokenMovement",
+  HIDE_RECALL_POINT_HUD_BUTTON: "hideRecallPointHudButton",
   ACTIVITY_GROUP_BY: "activityGroupBy",
   PREVIEW_COLORS: "previewColors",
   PREVIEW_COLORS_MENU: "previewColorsMenu",

@@ -1,22 +1,58 @@
 import { Constants } from "../../constants/Constants.js";
+import { SETTINGS_KEYS } from "../../constants/SettingsKeys.js";
+import { ModuleSettings } from "../../settings/ModuleSettings.js";
 import { Logger } from "../../support/Logger.js";
 
 const FLAG = "recallPoint";
+const SETTING_ID = `${Constants.MODULE_ID}.${SETTINGS_KEYS.HIDE_RECALL_POINT_HUD_BUTTON}`;
 
 /**
  * A GM-only Token HUD button that marks a token (usually an innkeeper NPC) as
- * a recall point characters can bind as their home.
+ * a recall point characters can bind as their home. A world setting hides it
+ * for tables that do not use recall points; existing marks are kept.
  */
 export class ScRecallPointHud {
   static registerHooks() {
     Hooks.on("renderTokenHUD", ScRecallPointHud.#onRender);
+    // A world setting is a Setting document: its first save creates it and
+    // later saves update it, on every client.
+    Hooks.on("createSetting", ScRecallPointHud.#onSettingChange);
+    Hooks.on("updateSetting", ScRecallPointHud.#onSettingChange);
+  }
+
+  /**
+   * Adds or removes the button on a Token HUD left open while the setting
+   * changes. Only the button is touched: re-rendering the whole HUD would
+   * throw away an elevation or resource value someone is still typing.
+   */
+  static #onSettingChange(setting) {
+    if (setting?.key !== SETTING_ID) {
+      return;
+    }
+    const hud = canvas?.hud?.token;
+    if (!hud?.rendered) {
+      return;
+    }
+    if (ScRecallPointHud.#isVisible()) {
+      ScRecallPointHud.#onRender(hud, hud.element);
+      return;
+    }
+    const root = ScRecallPointHud.#root(hud.element);
+    root?.querySelector?.("[data-sc-ma-recall-point]")?.remove?.();
+  }
+
+  static #isVisible() {
+    return game?.user?.isGM === true && ModuleSettings.isRecallPointHudButtonVisible();
+  }
+
+  static #root(html) {
+    return html instanceof HTMLElement ? html : html?.[0];
   }
 
   static #onRender(hud, html) {
-    const root = html instanceof HTMLElement ? html : html?.[0];
-    const column = root?.querySelector?.(".col.left");
+    const column = ScRecallPointHud.#root(html)?.querySelector?.(".col.left");
     const token = hud?.document ?? hud?.object?.document ?? null;
-    if (!game?.user?.isGM || !column || !token || column.querySelector("[data-sc-ma-recall-point]")) {
+    if (!ScRecallPointHud.#isVisible() || !column || !token || column.querySelector("[data-sc-ma-recall-point]")) {
       return;
     }
 

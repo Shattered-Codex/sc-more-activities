@@ -63,6 +63,11 @@ export class ModuleSettings {
     return ModuleSettings.#getBoolean(SETTINGS_KEYS.ALLOW_PLAYER_TOKEN_MOVEMENT, true);
   }
 
+  /** Whether the GM's Token HUD shows the button that marks a recall point. */
+  static isRecallPointHudButtonVisible() {
+    return !ModuleSettings.#getBoolean(SETTINGS_KEYS.HIDE_RECALL_POINT_HUD_BUTTON, false);
+  }
+
   static isMigrationCompendiumScanEnabled() {
     return ModuleSettings.#getBoolean(SETTINGS_KEYS.MIGRATION_INCLUDE_COMPENDIUMS, true);
   }

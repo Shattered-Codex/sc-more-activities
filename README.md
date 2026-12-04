@@ -687,7 +687,9 @@ The bind and companion ranges are measured edge to edge, as D&D counts distance:
 5 feet from it whatever its size, so a huge innkeeper is as easy to reach as a medium one.
 The home is stored on the character, so each character has its own and binding never needs the GM.
 **Recall points** decides which NPCs qualify: only tokens the GM marked with the house-flag button on the
-Token HUD (GM only), or any NPC token without a player owner.
+Token HUD (GM only), or any NPC token without a player owner. Tables that do not use recall points can turn on
+**Hide the recall point button** in the settings window's **Gameplay** tab; tokens already marked stay recall
+points, and turning the setting off brings the button back.
 
 ### Companions
 
