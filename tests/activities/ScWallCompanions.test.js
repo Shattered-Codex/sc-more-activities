@@ -38,6 +38,16 @@ function geometry(tile) {
   return { x: tile.x, y: tile.y, width: tile.width, height: tile.height, rotation: tile.rotation };
 }
 
+/** Runs the callback as Foundry v13, which places a tile by its top-left corner. */
+function asV13(callback) {
+  game.release = { generation: 13 };
+  try {
+    return callback();
+  } finally {
+    delete game.release;
+  }
+}
+
 test("leaves walls undecorated for activities without appearance settings", () => {
   const walls = [{ c: [0, 0, 100, 0], flags: { "sc-more-activities": { source: "sc-wall" } } }];
   ScWallCompanions.decorate(walls, { ...CONFIG, lineVisibility: "none" }, SCENE);
@@ -96,11 +106,25 @@ test("lays one rotated tile along each wall segment", () => {
   const { drawings, tiles: [horizontal, vertical] } = ScWallCompanions.build(walls);
 
   assert.equal(drawings.length, 0);
-  assert.deepEqual(geometry(horizontal), { x: 0, y: -50, width: 200, height: 100, rotation: 0 });
+  // Foundry v14 places a tile by its centered anchor, so each tile sits on its segment midpoint.
+  assert.deepEqual(geometry(horizontal), { x: 100, y: 0, width: 200, height: 100, rotation: 0 });
   // Rotated around its center, this box covers the vertical segment.
-  assert.deepEqual(geometry(vertical), { x: 100, y: 50, width: 200, height: 100, rotation: 90 });
-  assert.equal(horizontal.texture.src, "stone.webp");
+  assert.deepEqual(geometry(vertical), { x: 200, y: 100, width: 200, height: 100, rotation: 90 });
+  assert.deepEqual(horizontal.texture, { src: "stone.webp", anchorX: 0.5, anchorY: 0.5 });
   assert.deepEqual(vertical.flags["sc-more-activities"].wallIds, ["w2"]);
+});
+
+test("lays the segment tiles from their top-left corner on Foundry v13", () => {
+  const walls = decoratedWalls([[0, 0, 200, 0], [200, 0, 200, 200]], {
+    ...CONFIG,
+    lineVisibility: "none",
+    tileImage: "stone.webp"
+  });
+  const { tiles: [horizontal, vertical] } = asV13(() => ScWallCompanions.build(walls));
+
+  assert.deepEqual(geometry(horizontal), { x: 0, y: -50, width: 200, height: 100, rotation: 0 });
+  assert.deepEqual(geometry(vertical), { x: 100, y: 50, width: 200, height: 100, rotation: 90 });
+  assert.deepEqual(horizontal.texture, { src: "stone.webp" });
 });
 
 test("covers a whole circular wall with a single tile", () => {
@@ -108,8 +132,11 @@ test("covers a whole circular wall with a single tile", () => {
   const { tiles } = ScWallCompanions.build(walls);
 
   assert.equal(tiles.length, 1);
-  assert.deepEqual(geometry(tiles[0]), { x: -150, y: -150, width: 300, height: 300, rotation: 0 });
+  assert.deepEqual(geometry(tiles[0]), { x: 0, y: 0, width: 300, height: 300, rotation: 0 });
   assert.deepEqual(tiles[0].flags["sc-more-activities"].wallIds, ["w1", "w2", "w3", "w4"]);
+
+  const [legacy] = asV13(() => ScWallCompanions.build(walls)).tiles;
+  assert.deepEqual(geometry(legacy), { x: -150, y: -150, width: 300, height: 300, rotation: 0 });
 });
 
 test("falls back to strips once a circular wall is broken", () => {
@@ -351,6 +378,113 @@ test("extends each image past its segment so neighbouring panels overlap", async
   const { tiles: [horizontal, vertical] } = ScWallCompanions.build(walls);
 
   // 5 ft panel + 2 ft extension = 7 ft = 140 px, still centered on the segment.
-  assert.deepEqual(geometry(horizontal), { x: -20, y: -50, width: 140, height: 100, rotation: 0 });
-  assert.deepEqual(geometry(vertical), { x: 30, y: 0, width: 140, height: 100, rotation: 90 });
+  assert.deepEqual(geometry(horizontal), { x: 50, y: 0, width: 140, height: 100, rotation: 0 });
+  assert.deepEqual(geometry(vertical), { x: 100, y: 50, width: 140, height: 100, rotation: 90 });
+
+  const legacy = asV13(() => ScWallCompanions.build(walls)).tiles;
+  assert.deepEqual(geometry(legacy[0]), { x: -20, y: -50, width: 140, height: 100, rotation: 0 });
+  assert.deepEqual(geometry(legacy[1]), { x: 30, y: 0, width: 140, height: 100, rotation: 90 });
+});
+
+/** Moves every wall tile to the top-left corner older versions wrote on Foundry v14. */
+function shiftTiles(scene) {
+  for (const tile of scene.tiles.values()) {
+    tile.x -= tile.width / 2;
+    tile.y -= tile.height / 2;
+  }
+}
+
+function tileStates(scene) {
+  return [...scene.tiles.values()]
+    .map((tile) => ({ id: tile.id, x: tile.x, y: tile.y, elevation: tile.elevation }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+async function shiftedWorld(t, { isSelf = true, generation } = {}) {
+  const fixture = await createWalls({ ...CONFIG, tileImage: "stone.webp" }, LINE);
+  const centered = tileStates(fixture.scene);
+  for (const tile of fixture.scene.tiles.values()) {
+    tile.elevation = 3;
+  }
+  shiftTiles(fixture.scene);
+  game.users = { activeGM: { isSelf } };
+  if (generation !== undefined) {
+    game.release = { generation };
+  }
+  t.after(() => {
+    delete game.users;
+    delete game.release;
+  });
+  fixture.operations.length = 0;
+  return { ...fixture, centered: centered.map((tile) => ({ ...tile, elevation: 3 })) };
+}
+
+test("the active GM moves shifted wall tiles back onto their walls in place", async(t) => {
+  const { scene, operations, centered } = await shiftedWorld(t);
+
+  await ScWallCompanions.repairScenes([scene]);
+  // Same tiles, same elevation: only the position changed.
+  assert.deepEqual(tileStates(scene), centered);
+  assert.deepEqual(operations.map(({ action, documentName, count, options }) => [action, documentName, count, options.isUndo]), [
+    ["update", "Tile", 3, true]
+  ]);
+
+  operations.length = 0;
+  await ScWallCompanions.repairScenes([scene]);
+  assert.deepEqual(operations, [], "a repaired scene is left alone");
+});
+
+test("a failed repair loses no tile and succeeds on the next load", async(t) => {
+  const { scene, operations, centered } = await shiftedWorld(t);
+  const shifted = tileStates(scene);
+  const update = scene.updateEmbeddedDocuments;
+  scene.updateEmbeddedDocuments = async() => {
+    throw new Error("write refused");
+  };
+  const warn = console.warn;
+  console.warn = () => {};
+  t.after(() => {
+    console.warn = warn;
+  });
+
+  await ScWallCompanions.repairScenes([scene]);
+  assert.deepEqual(tileStates(scene), shifted);
+
+  scene.updateEmbeddedDocuments = update;
+  await ScWallCompanions.repairScenes([scene]);
+  assert.deepEqual(tileStates(scene), centered);
+  assert.equal(operations.filter((operation) => operation.action !== "update").length, 0);
+});
+
+test("only the active GM on Foundry v14 repairs wall tiles", async(t) => {
+  for (const options of [{ isSelf: false }, { generation: 13 }]) {
+    const { scene, operations } = await shiftedWorld(t, options);
+    await ScWallCompanions.repairScenes([scene]);
+    assert.deepEqual(operations, [], JSON.stringify(options));
+    delete game.release;
+  }
+});
+
+test("tiles Foundry migrated from v13 keep their corner anchor and are left alone", async(t) => {
+  const { scene, operations } = await shiftedWorld(t);
+  for (const tile of scene.tiles.values()) {
+    // Core's migration keeps an unrotated v13 tile at its corner with a (0, 0) anchor.
+    tile.texture = { ...tile.texture, anchorX: 0, anchorY: 0 };
+  }
+
+  await ScWallCompanions.repairScenes([scene]);
+  assert.deepEqual(operations, []);
+});
+
+test("tiles already on their walls are not touched", async(t) => {
+  const { scene, operations } = await createWalls(
+    { ...CONFIG, lineVisibility: "none", wallType: "circular", tileImage: "ring.webm" },
+    CIRCLE
+  );
+  game.users = { activeGM: { isSelf: true } };
+  t.after(() => delete game.users);
+
+  operations.length = 0;
+  await ScWallCompanions.repairScenes([scene]);
+  assert.deepEqual(operations, []);
 });

@@ -817,6 +817,10 @@ test("a larger portal produces a larger region and art tile", async(t) => {
   const [tile] = scene.created[1][1];
   assert.equal(tile.width, 200);
   assert.equal(tile.height, 200);
+  // Foundry v14 places a tile by its centered anchor: the art sits on the region's center.
+  assert.equal(tile.x, shape.x + (shape.width / 2));
+  assert.equal(tile.y, shape.y + (shape.height / 2));
+  assert.deepEqual(tile.texture, { src: "art/portal.webm", anchorX: 0.5, anchorY: 0.5 });
 });
 
 
