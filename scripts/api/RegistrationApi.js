@@ -1,4 +1,5 @@
 import { ActivityAvailability } from "../availability/ActivityAvailability.js";
+import { ActivityAvailabilityWriter } from "../availability/ActivityAvailabilityWriter.js";
 
 export class RegistrationApi {
   #registry;
@@ -73,7 +74,7 @@ export class RegistrationApi {
       return RegistrationApi.#failure(type, "unregistered-type", `Activity type ${type} is not registered with sc-more-activities.`);
     }
 
-    return ActivityAvailability.setTypeEnabled(type, enabled === true);
+    return ActivityAvailabilityWriter.setTypeEnabled(type, enabled === true);
   };
 
   enableType = async (type) => {

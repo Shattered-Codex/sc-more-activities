@@ -3,6 +3,7 @@ import { HOOKS } from "./constants/Hooks.js";
 import { ApiPublisher } from "./api/ApiPublisher.js";
 import { PublicApiFactory } from "./api/PublicApiFactory.js";
 import { RegistrationApi } from "./api/RegistrationApi.js";
+import { ActivityAvailabilityWriter } from "./availability/ActivityAvailabilityWriter.js";
 import { Dnd5eActivityAdapter } from "./adapters/dnd5e/Dnd5eActivityAdapter.js";
 import { ActivityRegistry } from "./registry/ActivityRegistry.js";
 import { registerBuiltInActivities } from "./activities/registerBuiltInActivities.js";
@@ -41,6 +42,7 @@ let publicApi = null;
 
 Hooks.once("init", () => {
   settingsRegistrar.register();
+  ActivityAvailabilityWriter.registerQuery();
   Logger.debug(Constants.localize("SCMOREACTIVITIES.Diagnostics.Init", "Initializing module shell."));
 
   if (!Constants.isDnd5eSystem()) {

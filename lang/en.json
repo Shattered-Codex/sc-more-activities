@@ -11,6 +11,7 @@
   "SCMOREACTIVITIES.Settings.Window.PlayerNotice": "World options are managed by the GM. Only the options below apply to you.",
   "SCMOREACTIVITIES.Settings.Window.Saved": "SC - More Activities settings saved.",
   "SCMOREACTIVITIES.Settings.Window.SaveFailed": "Could not save settings: {error}",
+  "SCMOREACTIVITIES.Settings.Window.WriteRejected": "The change to \"{setting}\" was not accepted.",
   "SCMOREACTIVITIES.Settings.Window.TabsAria": "Settings sections",
   "SCMOREACTIVITIES.Settings.Window.Unsaved": "Unsaved changes",
   "SCMOREACTIVITIES.Settings.Window.SavedPill": "Saved",
