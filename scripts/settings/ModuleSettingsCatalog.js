@@ -417,15 +417,24 @@ export class ModuleSettingsCatalog {
    * The normalized writes for a submitted form. World fields are dropped for a
    * player: Foundry would reject the write anyway, and failing quietly here
    * keeps a player's save from erroring halfway through the client fields.
+   *
+   * With a baseline (the values the form was loaded with), a field left as it
+   * was is skipped. A window open on stale values must not write them back
+   * over a change another GM saved in the meantime.
    */
-  static collectWrites(values = {}, { isGM = false } = {}) {
+  static collectWrites(values = {}, { isGM = false, baseline = null } = {}) {
     const writes = [];
     for (const section of ModuleSettingsCatalog.visibleSections(isGM)) {
       for (const field of section.fields) {
         if (!Object.hasOwn(values, field.key)) {
           continue;
         }
-        writes.push({ key: field.key, value: ModuleSettingsCatalog.normalize(field, values[field.key]) });
+        const value = ModuleSettingsCatalog.normalize(field, values[field.key]);
+        if (baseline && Object.hasOwn(baseline, field.key)
+          && ModuleSettingsCatalog.normalize(field, baseline[field.key]) === value) {
+          continue;
+        }
+        writes.push({ key: field.key, value });
       }
     }
     return writes;

@@ -95,7 +95,11 @@
               <div class="sc-ma-config__group" data-activity-group>
                 <h3 class="sc-ma-config__group-title">
                   {{ this.categoryLabel }}
-                  <span class="sc-ma-config__group-count">{{ this.enabledCount }}/{{ this.total }}</span>
+                  <span
+                    class="sc-ma-config__group-count"
+                    data-activity-group-count="{{ this.category }}"
+                    data-activity-group-total="{{ this.total }}"
+                  >{{ this.enabledCount }}/{{ this.total }}</span>
                 </h3>
                 <div class="sc-ma-config__rows">
                   {{#each this.rows}}
@@ -115,12 +119,20 @@
                         <span class="sc-ma-config-row__name">
                           {{ this.label }}
                           {{#if this.hasWarnings}}
-                            <span class="sc-ma-config-warn" data-tooltip="{{ this.stateHint }}">
+                            <span
+                              class="sc-ma-config-warn"
+                              data-tooltip="{{ this.stateHint }}"
+                              data-activity-state-hint="{{ this.type }}"
+                            >
                               <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>{{ this.warningCount }}
                             </span>
                           {{/if}}
                         </span>
-                        <span class="sc-ma-config-row__hint">{{#if this.hint}}{{ this.hint }}{{else}}{{ this.stateHint }}{{/if}}</span>
+                        {{#if this.hint}}
+                          <span class="sc-ma-config-row__hint">{{ this.hint }}</span>
+                        {{else}}
+                          <span class="sc-ma-config-row__hint" data-activity-state-hint="{{ this.type }}">{{ this.stateHint }}</span>
+                        {{/if}}
                       </span>
                       <span class="sc-ma-config-row__control">
                         {{#if this.canToggle}}

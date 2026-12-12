@@ -125,9 +125,7 @@ export class ActivityToggleList {
         // Lower-cased once here so filtering never re-derives it per keystroke.
         searchText: [entry.type, label, moduleId, entry.category ?? "", ActivityToggleList.#label(entry.hint, "")]
           .filter(Boolean).join(" ").toLowerCase(),
-        actionLabel: enabled
-          ? Constants.format("SCMOREACTIVITIES.Catalog.Availability.Disable", { label }, `Disable ${label}`)
-          : Constants.format("SCMOREACTIVITIES.Catalog.Availability.Enable", { label }, `Enable ${label}`)
+        actionLabel: ActivityToggleList.#actionLabel(label, enabled)
       };
 
       const key = grouping === ACTIVITY_GROUP_BY.MODULE
@@ -227,13 +225,110 @@ export class ActivityToggleList {
   }
 
   /**
+   * The switchable rows whose submitted state differs from the baseline the
+   * form was loaded with. A row the baseline never saw counts as changed only
+   * if its control was submitted.
+   */
+  static changedRows(groups = [], values = {}, baseline = {}) {
+    return ActivityToggleList.rows(groups).filter((row) => {
+      if (!row.canToggle || values?.[row.type] === undefined || values?.[row.type] === null) {
+        return false;
+      }
+      const submitted = ActivityToggleList.#truthy(values[row.type]);
+      const raw = baseline?.[row.type];
+      return raw === undefined || raw === null || ActivityToggleList.#truthy(raw) !== submitted;
+    });
+  }
+
+  /**
+   * Brings the form in line with a stored availability that changed while it
+   * was open (a toggle in the Activity Catalog). Each switchable row's baseline
+   * moves to the stored state; a switch the GM has not touched follows it, and
+   * one they edited keeps their choice. Without this, a switch left showing
+   * the old state reads as clean, and saving it would write nothing.
+   *
+   * Returns the next baseline and `{ [type]: checked }` for the switches
+   * to move.
+   *
+   * A switch with a save still in flight (`pendingTypes`) belongs to the GM
+   * until that save lands: whatever it shows was chosen after the click, so
+   * no confirmation of an earlier save, and no unrelated change, may move it.
+   * Only its baseline follows what is stored.
+   */
+  static followStored({ groups = [], values = {}, baseline = {}, pendingTypes = [], disabledTypes = [] } = {}) {
+    const disabled = new Set(Array.from(disabledTypes ?? []));
+    const pending = new Set(Array.from(pendingTypes ?? []));
+    const nextBaseline = { ...baseline };
+    const updates = {};
+    for (const row of ActivityToggleList.rows(groups)) {
+      if (!row.canToggle || !Object.hasOwn(baseline, row.type) || !Object.hasOwn(values, row.type)) {
+        continue;
+      }
+      const stored = !disabled.has(row.type);
+      const untouched = !pending.has(row.type)
+        && ActivityToggleList.#truthy(values[row.type]) === ActivityToggleList.#truthy(baseline[row.type]);
+      if (untouched && ActivityToggleList.#truthy(values[row.type]) !== stored) {
+        updates[row.type] = stored;
+      }
+      nextBaseline[row.type] = stored;
+    }
+    return { baseline: nextBaseline, updates };
+  }
+
+  /**
+   * The group counters and switch labels for the form as it stands, so they
+   * follow a switch moved by the GM or by the Catalog sync without a
+   * re-render. Returns `{ counts: { [category]: enabled }, labels: { [type]: actionLabel },
+   * hints: { [type]: stateHint } }`.
+   *
+   * The state hint describes what is stored, as on first render, not the
+   * unsaved form: it comes from `disabledTypes`, and only for switchable rows,
+   * since a read-only row's state does not move with the setting.
+   */
+  static indicators(groups = [], values = {}, { disabledTypes = [] } = {}) {
+    const disabled = new Set(Array.from(disabledTypes ?? []));
+    const counts = {};
+    const labels = {};
+    const hints = {};
+    for (const group of groups ?? []) {
+      let enabledCount = 0;
+      for (const row of group.rows ?? []) {
+        const enabled = row.canToggle && Object.hasOwn(values, row.type)
+          ? ActivityToggleList.#truthy(values[row.type])
+          : row.enabled;
+        if (enabled) {
+          enabledCount += 1;
+        }
+        if (row.canToggle) {
+          labels[row.type] = ActivityToggleList.#actionLabel(row.label, enabled);
+          hints[row.type] = ActivityToggleList.#stateHint(disabled.has(row.type) ? "disabled" : "active");
+        }
+      }
+      counts[group.category] = enabledCount;
+    }
+    return { counts, labels, hints };
+  }
+
+  /** The changed rows as `{ [type]: disabled }`, the shape the availability writer applies. */
+  static disabledChanges(groups = [], values = {}, baseline = {}) {
+    return Object.fromEntries(ActivityToggleList.changedRows(groups, values, baseline)
+      .map((row) => [row.type, !ActivityToggleList.#truthy(values[row.type])]));
+  }
+
+  /**
    * Merges the submitted toggles into the stored disabled map rather than
    * replacing it: a type belonging to a module that is currently off has no row
    * here, and its stored preference must survive a save.
+   *
+   * With a baseline, only the rows switched since the form was loaded are
+   * written, so a window open on stale toggles cannot revert another GM's save.
    */
-  static mergeDisabledMap(current = {}, groups = [], values = {}) {
+  static mergeDisabledMap(current = {}, groups = [], values = {}, { baseline = null } = {}) {
     const next = { ...(current && typeof current === "object" ? current : {}) };
-    for (const row of ActivityToggleList.rows(groups)) {
+    const rows = baseline
+      ? ActivityToggleList.changedRows(groups, values, baseline)
+      : ActivityToggleList.rows(groups);
+    for (const row of rows) {
       if (!row.canToggle) {
         continue;
       }
@@ -252,6 +347,13 @@ export class ActivityToggleList {
       return row.enabled;
     }
     return ActivityToggleList.#truthy(raw);
+  }
+
+  /** What the switch does next, read out by screen readers. */
+  static #actionLabel(label, enabled) {
+    return enabled
+      ? Constants.format("SCMOREACTIVITIES.Catalog.Availability.Disable", { label }, `Disable ${label}`)
+      : Constants.format("SCMOREACTIVITIES.Catalog.Availability.Enable", { label }, `Enable ${label}`);
   }
 
   static #truthy(raw) {

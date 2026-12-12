@@ -1,10 +1,12 @@
 import { Constants } from "../constants/Constants.js";
+import { HOOKS } from "../constants/Hooks.js";
+import { ActivityAvailability } from "../availability/ActivityAvailability.js";
 import { Logger } from "../support/Logger.js";
 import { SETTINGS_KEYS } from "../constants/SettingsKeys.js";
-import { ActivityAvailability } from "../availability/ActivityAvailability.js";
 import { ACTIVITY_GROUP_BY, ActivityToggleList } from "./ActivityToggleList.js";
 import { ActivityCatalogApp } from "../applications/ActivityCatalogApp.js";
 import { ModuleSettingsCatalog, SETTING_FIELD_TYPES } from "./ModuleSettingsCatalog.js";
+import { ModuleSettingsWriter } from "./ModuleSettingsWriter.js";
 
 const api = foundry?.applications?.api ?? {};
 const { ApplicationV2, HandlebarsApplicationMixin } = api;
@@ -27,6 +29,10 @@ export class ModuleSettingsApp extends HandlebarsApplicationMixin(ApplicationV2)
   #root = null;
   #activeTab = null;
   #baselines = {};
+  #baselineValues = {};
+  #availabilityHookId = null;
+  #pendingSaves = new Map();
+  #nextSaveId = 0;
   #saved = false;
   #inputListener;
   #keydownListener;
@@ -132,6 +138,11 @@ export class ModuleSettingsApp extends HandlebarsApplicationMixin(ApplicationV2)
     this.#root = this.element;
     this.#activeTab = context?.activeTab ?? this.#activeTab;
 
+    this.#availabilityHookId ??= Hooks.on(
+      HOOKS.ACTIVITY_AVAILABILITY_CHANGED,
+      (payload) => this.#followStoredAvailability(payload)
+    );
+
     this.#root.addEventListener("click", (event) => this.#handleClick(event));
     this.#root.addEventListener("input", (event) => {
       if (event.target?.matches?.("[data-activity-search]")) {
@@ -159,6 +170,10 @@ export class ModuleSettingsApp extends HandlebarsApplicationMixin(ApplicationV2)
   }
 
   _onClose(options) {
+    if (this.#availabilityHookId !== null) {
+      Hooks.off(HOOKS.ACTIVITY_AVAILABILITY_CHANGED, this.#availabilityHookId);
+      this.#availabilityHookId = null;
+    }
     this.#unbindRoot();
     this.#root = null;
     super._onClose?.(options);
@@ -290,46 +305,75 @@ export class ModuleSettingsApp extends HandlebarsApplicationMixin(ApplicationV2)
     this.#refreshDirtyUI();
   }
 
-  async #save() {
+  /**
+   * The edits are worked out when Save is clicked, against the stored
+   * baseline plus whatever this window's earlier saves are still about to
+   * write. So a save sends exactly the edits the GM had made then: a Catalog
+   * change landing before it runs is not undone, and a switch turned back
+   * while an earlier save is pending is still sent.
+   */
+  #save() {
     const values = this.#readForm();
-    const writes = ModuleSettingsCatalog.collectWrites(values, { isGM: this.#isGM() });
+    const options = {
+      baseline: this.#expectedBaseline(),
+      isGM: this.#isGM(),
+      activityGroups: this.#activityGroups
+    };
+    const id = ++this.#nextSaveId;
+    this.#pendingSaves.set(id, ModuleSettingsWriter.changes(values, options));
 
-    try {
-      for (const { key, value } of writes) {
-        await game.settings.set(Constants.MODULE_ID, key, value);
+    return ModuleSettingsWriter.enqueue(async () => {
+      let result;
+      try {
+        result = await ModuleSettingsWriter.write(values, options);
+      } finally {
+        this.#pendingSaves.delete(id);
       }
-      await this.#saveActivityToggles(values);
-    } catch (error) {
-      ui.notifications?.error?.(Constants.format(
-        "SCMOREACTIVITIES.Settings.Window.SaveFailed",
-        { error: error?.message ?? String(error) },
-        `Could not save settings: ${error?.message ?? String(error)}`
-      ));
-      return;
-    }
 
-    this.#captureBaselines();
-    this.#saved = true;
-    this.#refreshDirtyUI();
+      // Only what was confirmed written joins the current baseline, which
+      // the Catalog sync may have moved meanwhile: an edit made while the
+      // writes were in flight stays dirty, and after a partial failure the
+      // rest is sent again by the next save.
+      this.#captureBaselines({ ...this.#baselineValues, ...result.written });
+      // The availability may have moved again while this save waited for its
+      // answer; the sync then left its switches alone. Now that they are no
+      // longer pending, untouched ones follow what is stored, so the window
+      // never reads "Saved" over a state the world no longer has.
+      if (this.#isGM()) {
+        this.#followStoredAvailability({ disabledTypes: Object.keys(ActivityAvailability.getDisabledMap()) });
+      }
+      this.#saved = result.ok;
+      this.#refreshDirtyUI();
+
+      if (!result.ok) {
+        const message = result.error?.message ?? String(result.error);
+        ui.notifications?.error?.(Constants.format(
+          "SCMOREACTIVITIES.Settings.Window.SaveFailed",
+          { error: message },
+          `Could not save settings: ${message}`
+        ));
+      }
+    });
   }
 
-  /**
-   * Writes the activity toggles as one settings update. Going through the
-   * availability setting directly, rather than one `setTypeEnabled` call per
-   * row, keeps a save to a single world-settings write and a single refresh
-   * for every connected client.
-   */
-  async #saveActivityToggles(values) {
-    if (!this.#isGM() || !this.#activityGroups.length) {
-      return;
+  /** Every key a save of this window is still about to write. */
+  #pendingActivityTypes() {
+    const types = new Set();
+    for (const changes of this.#pendingSaves.values()) {
+      for (const key of Object.keys(changes)) {
+        types.add(key);
+      }
     }
+    return types;
+  }
 
-    const next = ActivityToggleList.mergeDisabledMap(
-      ActivityAvailability.getDisabledMap(),
-      this.#activityGroups,
-      values
-    );
-    await game.settings.set(Constants.MODULE_ID, SETTINGS_KEYS.DISABLED_ACTIVITY_TYPES, next);
+  /** The stored baseline as it will be once this window's queued saves land. */
+  #expectedBaseline() {
+    const expected = { ...this.#baselineValues };
+    for (const changes of this.#pendingSaves.values()) {
+      Object.assign(expected, changes);
+    }
+    return expected;
   }
 
   // ---------------------------------------------------------------------------
@@ -355,8 +399,35 @@ export class ModuleSettingsApp extends HandlebarsApplicationMixin(ApplicationV2)
     return values;
   }
 
-  #captureBaselines() {
-    const values = this.#readForm();
+  /**
+   * Availability changed elsewhere while this window was open, usually in the
+   * Activity Catalog. Untouched switches follow it and every baseline moves to
+   * it, so the window neither shows a stale state nor reads it as saved.
+   */
+  #followStoredAvailability({ disabledTypes = [] } = {}) {
+    const root = this.#root;
+    if (!root) {
+      return;
+    }
+    const { baseline, updates } = ActivityToggleList.followStored({
+      groups: this.#activityGroups,
+      values: this.#readForm(),
+      baseline: this.#baselineValues,
+      pendingTypes: this.#pendingActivityTypes(),
+      disabledTypes
+    });
+    for (const [type, checked] of Object.entries(updates)) {
+      const control = root.querySelector(`[data-activity-type="${type}"]`);
+      if (control) {
+        control.checked = checked;
+      }
+    }
+    this.#captureBaselines(baseline);
+    this.#refreshDirtyUI();
+  }
+
+  #captureBaselines(values = this.#readForm()) {
+    this.#baselineValues = { ...values };
     this.#baselines = {};
     for (const tabId of ModuleSettingsCatalog.tabIds(this.#isGM())) {
       this.#baselines[tabId] = ModuleSettingsCatalog.snapshot(tabId, values, {
@@ -387,6 +458,8 @@ export class ModuleSettingsApp extends HandlebarsApplicationMixin(ApplicationV2)
       this.#saved = false;
     }
 
+    this.#refreshActivityIndicators(values);
+
     const saveButton = root.querySelector("[data-save-button]");
     saveButton?.classList?.toggle("is-dirty", anyDirty);
 
@@ -408,6 +481,48 @@ export class ModuleSettingsApp extends HandlebarsApplicationMixin(ApplicationV2)
     } else {
       pill.hidden = true;
       label.textContent = "";
+    }
+  }
+
+  /** Keeps each group's counter and each switch's spoken label in step with the form. */
+  #refreshActivityIndicators(values) {
+    const root = this.#root;
+    const { counts, labels, hints } = ActivityToggleList.indicators(this.#activityGroups, values, {
+      disabledTypes: Object.keys(ActivityAvailability.getDisabledMap())
+    });
+    for (const element of root.querySelectorAll("[data-activity-group-count]")) {
+      const category = element.dataset.activityGroupCount;
+      const total = element.dataset.activityGroupTotal;
+      if (Object.hasOwn(counts, category)) {
+        element.textContent = `${counts[category]}/${total}`;
+      }
+    }
+    for (const [type, label] of Object.entries(labels)) {
+      root.querySelector(`[data-activity-type="${type}"]`)?.setAttribute("aria-label", label);
+    }
+    // Only where the row shows the state hint: an activity's own description
+    // stays as it is.
+    for (const element of root.querySelectorAll("[data-activity-state-hint]")) {
+      const hint = hints[element.dataset.activityStateHint];
+      if (hint === undefined) {
+        continue;
+      }
+      if (element.hasAttribute("data-tooltip")) {
+        if (element.dataset.tooltip === hint) {
+          continue;
+        }
+        element.dataset.tooltip = hint;
+        // A tooltip already open on this icon keeps the text it was opened
+        // with, so its text is swapped in place. Calling `activate` instead
+        // would cancel a close already under way after the pointer left, and
+        // leave the tooltip stuck open.
+        const tooltip = globalThis.game?.tooltip;
+        if (tooltip?.element === element && tooltip.tooltip) {
+          tooltip.tooltip.textContent = hint;
+        }
+      } else {
+        element.textContent = hint;
+      }
     }
   }
 

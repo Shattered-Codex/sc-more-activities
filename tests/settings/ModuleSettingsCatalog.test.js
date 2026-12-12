@@ -172,6 +172,32 @@ test("fields missing from the submission are left untouched", () => {
   assert.deepEqual(writes, [{ key: SETTINGS_KEYS.DEBUG_LOGGING, value: true }]);
 });
 
+test("a save with a baseline writes only the fields changed since the form was loaded", () => {
+  // GM B opened the window while the recall point button was still visible;
+  // GM A has since hidden it. B now saves an unrelated change.
+  const baseline = {
+    [SETTINGS_KEYS.HIDE_RECALL_POINT_HUD_BUTTON]: false,
+    [SETTINGS_KEYS.MIGRATION_BACKUP_RETENTION]: "5",
+    [SETTINGS_KEYS.DEBUG_LOGGING]: false
+  };
+  const writes = ModuleSettingsCatalog.collectWrites({
+    [SETTINGS_KEYS.HIDE_RECALL_POINT_HUD_BUTTON]: false,
+    [SETTINGS_KEYS.MIGRATION_BACKUP_RETENTION]: "5",
+    [SETTINGS_KEYS.DEBUG_LOGGING]: true
+  }, { isGM: true, baseline });
+
+  assert.deepEqual(writes, [{ key: SETTINGS_KEYS.DEBUG_LOGGING, value: true }],
+    "the stale recall point value must not be written back");
+});
+
+test("a baseline compares normalized values, so a reformatted number is not a change", () => {
+  const writes = ModuleSettingsCatalog.collectWrites({
+    [SETTINGS_KEYS.MIGRATION_BACKUP_RETENTION]: "05"
+  }, { isGM: true, baseline: { [SETTINGS_KEYS.MIGRATION_BACKUP_RETENTION]: "5" } });
+
+  assert.deepEqual(writes, []);
+});
+
 test("the rail lists one tab per visible section, with the active one flagged", () => {
   const context = ModuleSettingsCatalog.buildContext({
     isGM: true,
