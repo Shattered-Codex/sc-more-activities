@@ -20,6 +20,7 @@ export class ScWallActivitySheet extends dnd5e.applications.activity.ActivityShe
       wallType: this.activity?.wall?.wallType ?? "continuous",
       facing: this.activity?.wall?.facing ?? "both",
       snapMode: this.activity?.wall?.snapMode ?? "center",
+      panelLengthMode: this.activity?.wall?.panelLengthMode ?? "fixed",
       panelSize: this.activity?.wall?.panelSize ?? "5",
       panelSpacing: this.activity?.wall?.panelSpacing ?? "0",
       maxPanels: this.activity?.wall?.maxPanels ?? "",
@@ -40,6 +41,7 @@ export class ScWallActivitySheet extends dnd5e.applications.activity.ActivityShe
     context.wallTypeOptions = ScWallActivitySheet.#wallTypeOptions();
     context.facingOptions = ScWallActivitySheet.#facingOptions();
     context.snapModeOptions = ScWallActivitySheet.#snapModeOptions();
+    context.panelLengthModeOptions = ScWallActivitySheet.#panelLengthModeOptions();
     context.lineVisibilityOptions = ScWallActivitySheet.#lineVisibilityOptions();
     context.rangeShapeOptions = ScRangeShape.options();
     return context;
@@ -127,6 +129,19 @@ export class ScWallActivitySheet extends dnd5e.applications.activity.ActivityShe
       {
         value: "gm",
         label: game.i18n.localize("SCMOREACTIVITIES.Activities.ScWall.Fields.LineVisibility.Choices.Gm")
+      }
+    ];
+  }
+
+  static #panelLengthModeOptions() {
+    return [
+      {
+        value: "fixed",
+        label: game.i18n.localize("SCMOREACTIVITIES.Activities.ScWall.Fields.PanelLengthMode.Choices.Fixed")
+      },
+      {
+        value: "upTo",
+        label: game.i18n.localize("SCMOREACTIVITIES.Activities.ScWall.Fields.PanelLengthMode.Choices.UpTo")
       }
     ];
   }

@@ -146,6 +146,56 @@ test("placed wall creation exposes mutable Wall data before document creation", 
   assertDecoratedCreation(fixture);
 });
 
+test("wall placement uses the activity length mode to create partial panels", async(t) => {
+  const fixture = installWallGlobals(t);
+  Object.assign(fixture.activity.wall, {
+    wallType: "panels",
+    panelSize: "10",
+    tileImage: "stone.webp"
+  });
+  const placement = {
+    originTokenId: fixture.origin.id,
+    walls: [{ points: [{ x: 150, y: 150 }, { x: 250, y: 150 }] }]
+  };
+
+  const fixed = await ScCanvasActivityService.executeWallPlacement(fixture.activity, placement);
+  assert.equal(fixed.ok, false);
+  assert.equal(fixture.created.length, 0);
+
+  fixture.activity.wall.panelLengthMode = "upTo";
+  const flexible = await ScCanvasActivityService.executeWallPlacement(fixture.activity, placement);
+  assert.equal(flexible.ok, true);
+  assert.equal(fixture.hookCalls.length, 1);
+  assert.equal(fixture.created.length, 1);
+  const [wall] = fixture.created[0].documents;
+  assert.deepEqual(wall.c, [150, 150, 250, 150]);
+  assert.equal(wall.flags["sc-more-activities"].visual.tile.src, "stone.webp");
+});
+
+test("wall placement respects spacing between shorter panels across path points", async(t) => {
+  const fixture = installWallGlobals(t);
+  Object.assign(fixture.activity.wall, {
+    wallType: "panels",
+    panelLengthMode: "upTo",
+    panelSize: "10",
+    panelSpacing: "3"
+  });
+
+  const result = await ScCanvasActivityService.executeWallPlacement(fixture.activity, {
+    originTokenId: fixture.origin.id,
+    walls: [{
+      points: [{ x: 150, y: 150 }, { x: 250, y: 150 }, { x: 350, y: 150 }]
+    }]
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(fixture.created.length, 1);
+  assert.deepEqual(fixture.created[0].documents.map((wall) => wall.c), [
+    [150, 150, 250, 150],
+    [310, 150, 350, 150]
+  ]);
+});
+
 test("wall placement accepts a diagonal corner only for square range", async(t) => {
   const fixture = installWallGlobals(t);
   fixture.activity.wall.referenceRange = 30;
