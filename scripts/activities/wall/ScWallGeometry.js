@@ -2,6 +2,7 @@ import { Constants } from "../../constants/Constants.js";
 
 export class ScWallGeometry {
   static calculateSegments(points, wallType, {
+    panelLengthMode = "fixed",
     panelSize = 5,
     panelSpacing = 0,
     maxPanels = "",
@@ -16,7 +17,7 @@ export class ScWallGeometry {
       return ScWallGeometry.#circularSegments(normalizedPoints, scene);
     }
     if (wallType === "panels") {
-      return ScWallGeometry.#panelSegments(normalizedPoints, panelSize, panelSpacing, maxPanels, scene);
+      return ScWallGeometry.#panelSegments(normalizedPoints, { panelLengthMode, panelSize, panelSpacing, maxPanels, scene });
     }
     return ScWallGeometry.#continuousSegments(normalizedPoints);
   }
@@ -124,16 +125,18 @@ export class ScWallGeometry {
     return segments;
   }
 
-  static #panelSegments(points, panelSize, panelSpacing, maxPanels, scene) {
+  static #panelSegments(points, { panelLengthMode, panelSize, panelSpacing, maxPanels, scene }) {
     const panelSizePixels = ScWallGeometry.#distanceToPixels(panelSize, scene);
     if (panelSizePixels <= 0) {
       return [];
     }
 
-    const spacingPixels = ScWallGeometry.#distanceToPixels(panelSpacing, scene);
-    const step = panelSizePixels + Math.max(0, spacingPixels);
+    const spacingPixels = Math.max(0, ScWallGeometry.#distanceToPixels(panelSpacing, scene));
+    const step = panelSizePixels + spacingPixels;
     const limit = ScWallGeometry.#panelLimit(maxPanels);
+    const allowShorter = panelLengthMode === "upTo";
     const segments = [];
+    let remainingSpacing = 0;
 
     for (const baseSegment of ScWallGeometry.#continuousSegments(points)) {
       const length = Math.hypot(baseSegment.x2 - baseSegment.x1, baseSegment.y2 - baseSegment.y1);
@@ -143,17 +146,37 @@ export class ScWallGeometry {
 
       const unitX = (baseSegment.x2 - baseSegment.x1) / length;
       const unitY = (baseSegment.y2 - baseSegment.y1) / length;
-      let current = 0;
-      while (current + panelSizePixels <= length && segments.length < limit) {
-        segments.push({
+      let current = remainingSpacing;
+      while (current < length && segments.length < limit) {
+        const fullPanelEnd = current + panelSizePixels;
+        if (!allowShorter && fullPanelEnd > length) {
+          break;
+        }
+        const panelEnd = Math.min(fullPanelEnd, length);
+        if (panelEnd <= current) {
+          break;
+        }
+        const reachesEnd = panelEnd === length;
+        const segment = {
           x1: baseSegment.x1 + (unitX * current),
           y1: baseSegment.y1 + (unitY * current),
-          x2: baseSegment.x1 + (unitX * (current + panelSizePixels)),
-          y2: baseSegment.y1 + (unitY * (current + panelSizePixels))
-        });
-        current += step;
+          x2: reachesEnd ? baseSegment.x2 : baseSegment.x1 + (unitX * panelEnd),
+          y2: reachesEnd ? baseSegment.y2 : baseSegment.y1 + (unitY * panelEnd)
+        };
+        // Foundry stores wall coordinates as integers. A tiny remainder may
+        // round to a point instead of a wall.
+        if (allowShorter && Math.round(segment.x1) === Math.round(segment.x2)
+          && Math.round(segment.y1) === Math.round(segment.y2)) {
+          current = panelEnd;
+          continue;
+        }
+        segments.push(segment);
+        current = allowShorter ? panelEnd + spacingPixels : current + step;
       }
 
+      if (allowShorter) {
+        remainingSpacing = Math.max(0, current - length);
+      }
       if (segments.length >= limit) {
         break;
       }

@@ -38,7 +38,11 @@
     {{#if (eq wallType "circular")}}
       {{ localize "SCMOREACTIVITIES.Activities.ScWall.App.Instructions.Circular" }}
     {{else if (eq wallType "panels")}}
-      {{ localize "SCMOREACTIVITIES.Activities.ScWall.App.Instructions.Panels" panelSize=panelSize maxPanels=maxPanels }}
+      {{#if (eq panelLengthMode "upTo")}}
+        {{ localize "SCMOREACTIVITIES.Activities.ScWall.App.Instructions.FlexiblePanels" panelSize=panelSize maxPanels=maxPanels }}
+      {{else}}
+        {{ localize "SCMOREACTIVITIES.Activities.ScWall.App.Instructions.Panels" panelSize=panelSize maxPanels=maxPanels }}
+      {{/if}}
     {{else}}
       {{ localize "SCMOREACTIVITIES.Activities.ScWall.App.Instructions.Continuous" }}
     {{/if}}

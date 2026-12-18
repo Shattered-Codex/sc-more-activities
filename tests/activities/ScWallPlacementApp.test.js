@@ -279,6 +279,24 @@ test("unlocks the window when the wall placement is refused", async(t) => {
   assert.equal(app.closed, false);
 });
 
+test("commits a short path in up-to panel mode and retains the fixed default", async(t) => {
+  const { stageHandlers, warnings } = installPlacementGlobals(t);
+  const wall = { ...WALL_CONFIG, wallType: "panels", panelSize: "10" };
+  const fixed = new ScWallPlacementApp({ wall });
+  await placeTwoPointWall(fixed, stageHandlers);
+  await fixed.buttonHandlers.get(".sc-ma-wall-finish:click")();
+  assert.equal(fixed.allWalls.length, 0);
+  assert.ok(warnings.includes("No valid wall segments could be created."));
+  await fixed.close();
+
+  const flexible = new ScWallPlacementApp({ wall: { ...wall, panelLengthMode: "upTo" } });
+  await placeTwoPointWall(flexible, stageHandlers);
+  await flexible.buttonHandlers.get(".sc-ma-wall-finish:click")();
+  assert.deepEqual(flexible.allWalls[0].segments, [{ x1: 0, y1: 0, x2: 100, y2: 0 }]);
+  assert.equal((await flexible._prepareContext()).panelLengthMode, "upTo");
+  await flexible.close();
+});
+
 test("warns instead of swallowing a placement click that maps to no position", async(t) => {
   const { stageHandlers, warnings } = installPlacementGlobals(t);
   const app = new ScWallPlacementApp({ wall: { ...WALL_CONFIG } });

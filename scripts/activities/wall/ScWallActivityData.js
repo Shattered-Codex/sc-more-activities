@@ -30,6 +30,11 @@ export class ScWallActivityData extends dnd5e.dataModels.activity.BaseActivityDa
           initial: "center",
           choices: ["center", "grid", "free"]
         }),
+        panelLengthMode: new fields.StringField({
+          required: false,
+          initial: "fixed",
+          choices: ["fixed", "upTo"]
+        }),
         panelSize: new fields.StringField({
           required: false,
           initial: "5"

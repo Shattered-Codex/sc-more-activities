@@ -85,8 +85,9 @@ export class ScWallPlacementApp extends HandlebarsApplicationMixin(ApplicationV2
       hasCompletedWalls: this.allWalls.length > 0,
       maxWalls: config.maxWalls,
       isMultipleWalls: config.maxWalls > 1,
+      panelLengthMode: config.panelLengthMode,
       panelSize: config.panelSize,
-      maxPanels: config.maxPanels || Constants.localize("SCMOREACTIVITIES.Activities.ScWall.App.Unlimited", "Unlimited"),
+      maxPanels: config.maxPanels === "" ? Constants.localize("SCMOREACTIVITIES.Activities.ScWall.App.Unlimited", "Unlimited") : config.maxPanels,
       completedWallsData: this.allWalls.map((wall, index) => ({
         index,
         displayIndex: index + 1,
@@ -971,6 +972,7 @@ export class ScWallPlacementApp extends HandlebarsApplicationMixin(ApplicationV2
   #calculateSegments(points, wallType) {
     const config = this.#config();
     return ScWallGeometry.calculateSegments(points, wallType, {
+      panelLengthMode: config.panelLengthMode,
       panelSize: config.panelSize,
       panelSpacing: config.panelSpacing,
       maxPanels: config.maxPanels,

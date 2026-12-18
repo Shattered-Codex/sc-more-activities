@@ -52,6 +52,12 @@ test("movement and wall ranges remain circular by default", () => {
   }
 });
 
+test("wall panel length mode defaults to fixed and allows shorter panels", () => {
+  const field = ScWallActivityData.defineSchema().wall.fields.panelLengthMode;
+  assert.equal(field.initial, "fixed");
+  assert.deepEqual(field.choices, ["fixed", "upTo"]);
+});
+
 test("movement carries a target size rule that starts unrestricted", () => {
   const targetSize = ScMovementActivityData.defineSchema().movement.fields.targetSize;
 

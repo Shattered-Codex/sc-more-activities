@@ -1421,6 +1421,7 @@ export class ScCanvasActivityService {
 
         requestedLength += ScCanvasActivityService.#wallPlacementPointsLength(placement.points, config.wallType, scene);
         const segments = ScWallGeometry.calculateSegments(placement.points, config.wallType, {
+          panelLengthMode: config.panelLengthMode,
           panelSize: config.panelSize,
           panelSpacing: config.panelSpacing,
           maxPanels: config.maxPanels,

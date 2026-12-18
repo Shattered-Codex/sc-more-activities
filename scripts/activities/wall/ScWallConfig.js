@@ -10,6 +10,7 @@ export class ScWallConfig {
       wallType: ["continuous", "circular", "panels"].includes(config.wallType) ? config.wallType : "continuous",
       facing: ["both", "towards", "away", "any"].includes(config.facing) ? config.facing : "both",
       snapMode: ["center", "grid", "free"].includes(config.snapMode) ? config.snapMode : "center",
+      panelLengthMode: config.panelLengthMode === "upTo" ? "upTo" : "fixed",
       panelSize: ScWallConfig.resolveNumber(config.panelSize, item, 5, { min: 0 }),
       panelSpacing: ScWallConfig.resolveNumber(config.panelSpacing, item, 0, { min: 0 }),
       maxPanels: ScWallConfig.resolveLimit(config.maxPanels, item),
