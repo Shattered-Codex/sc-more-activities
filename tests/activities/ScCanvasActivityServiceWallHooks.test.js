@@ -233,3 +233,50 @@ test("placed wall creation stores the configured visuals on the walls before the
   assert.deepEqual(visual.line, { color: "#123456", hidden: true, width: 6 });
   assert.deepEqual(visual.tile, { src: "stone.webp", ring: false, thickness: 100, extension: 0 });
 });
+
+test("a vetoed creation returning no walls is refused", async(t) => {
+  const fixture = installWallGlobals(t);
+  t.mock.method(fixture.scene, "createEmbeddedDocuments", async() => []);
+
+  const result = await ScCanvasActivityService.executeWallPlacement(fixture.activity, {
+    originTokenId: fixture.origin.id,
+    walls: [{ points: [{ x: 150, y: 150 }, { x: 350, y: 150 }] }]
+  });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.message, "No walls were created.");
+});
+
+for (const late of [false, true]) {
+  test(`a player's request ${late ? "answered after its deadline creates no walls" : "in time creates the walls"}`, async(t) => {
+    const fixture = installWallGlobals(t);
+    t.mock.method(console, "error", () => {});
+    const { user: gm, activity, origin } = fixture;
+    const player = { id: "player-1", isGM: false };
+    activity.wall.allowPlayerRequests = true;
+    activity.actor.testUserPermission = () => true;
+    const previousQueries = globalThis.CONFIG;
+    globalThis.CONFIG = { queries: {} };
+    t.after(() => { globalThis.CONFIG = previousQueries; });
+    ScCanvasActivityService.registerQueries();
+    game.time = { serverTime: 1000 };
+    game.users = { get: (id) => [gm, player].find((user) => user.id === id), find: (check) => [gm, player].find(check) };
+    gm.active = true;
+    gm.query = async(id, payload, { timeout }) => {
+      // Refused while the sender still waits, so a late answer cannot follow a refund.
+      assert.ok(timeout >= 30000);
+      game.time.serverTime += late ? 20001 : 19999;
+      game.user = gm;
+      return CONFIG.queries[id](JSON.parse(JSON.stringify(payload)));
+    };
+    game.user = player;
+
+    const result = await ScCanvasActivityService.executeWallPlacement(activity, {
+      originTokenId: origin.id,
+      walls: [{ points: [{ x: 150, y: 150 }, { x: 350, y: 150 }] }]
+    });
+
+    assert.equal(result.ok, !late);
+    assert.equal(fixture.created.length, late ? 0 : 1);
+  });
+}

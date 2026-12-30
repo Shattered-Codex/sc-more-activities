@@ -41,7 +41,7 @@ export class ScDeferredItemDestroy {
     Hooks.on("preDeleteItem", (item) => ScDeferredItemDestroy.#onPreDeleteItem(item));
   }
 
-  /** The usage options for `use`, asking that the item be held. Pass them to `release` once `use` returns. */
+  /** The usage options for `use`, asking that the item be held. Pass them to `release` once the use is done. */
   static usage(usage = {}) {
     ScDeferredItemDestroy.#lastUse += 1;
     return { ...usage, [USAGE_KEY]: ScDeferredItemDestroy.#lastUse };
@@ -91,6 +91,10 @@ export class ScDeferredItemDestroy {
     return updates;
   }
 
+  static isHolding(usage) {
+    return ScDeferredItemDestroy.#held.has(usage?.[USAGE_KEY]);
+  }
+
   /**
    * Deletes the item held for this use: `usage` is what `usage()` returned, or
    * the config dnd5e made from it. Call once `use` is done, even if it threw.
@@ -111,13 +115,19 @@ export class ScDeferredItemDestroy {
    * a deleted item from the chat card's record, but skips one whose id is
    * taken, then clears the record: the held item would keep the id, and go
    * once the use is done. Deleting it first lets the refund bring it back as
-   * it was. Call from `refund`, before dnd5e's own, with what it refunds.
+   * it was. If the item was restocked, restore the spent copies onto the stack
+   * and leave that entry out of the record given to dnd5e.
    */
   static async prepareRefund(actor, consumed) {
     const deleted = Array.isArray(consumed?.deleted) ? consumed.deleted : [];
-    for (const { _id: id } of deleted) {
-      await ScDeferredItemDestroy.#deleteSpent(actor, id);
+    const restore = [];
+    for (const item of deleted) {
+      const merged = await ScDeferredItemDestroy.#deleteSpent(actor, item._id, Number(item.system?.quantity) || 0);
+      if (!merged) {
+        restore.push(item);
+      }
     }
+    return restore.length === deleted.length ? consumed : { ...consumed, deleted: restore };
   }
 
   /**
@@ -162,17 +172,44 @@ export class ScDeferredItemDestroy {
     }
     try {
       await actor.updateEmbeddedDocuments("Item", [changes]);
-      return true;
+      return actor.items.get(id)?.flags?.[Constants.MODULE_ID]?.[SPENT_FLAG] === true;
     } catch (error) {
       Logger.warn("Could not mark the spent item.", error);
       return false;
     }
   }
 
-  static async #deleteSpent(actor, id) {
+  /** `refunded` is how many copies a refund is about to bring back, which dnd5e cannot do onto a kept item. */
+  static async #deleteSpent(actor, id, refunded = 0) {
     const item = id ? actor?.items?.get?.(id) : null;
-    if (item?.flags?.[Constants.MODULE_ID]?.[SPENT_FLAG] === true) {
-      await ScDeferredItemDestroy.#delete(actor, id);
+    if (item?.flags?.[Constants.MODULE_ID]?.[SPENT_FLAG] !== true) {
+      return false;
+    }
+    if (item.system?.quantity > 0) {
+      return ScDeferredItemDestroy.#keepRestocked(actor, item, item.system.quantity + refunded);
+    }
+    await ScDeferredItemDestroy.#delete(actor, id);
+    return false;
+  }
+
+  /** Keep restocked copies and clear the exhausted uses left by the held copy. */
+  static async #keepRestocked(actor, item, quantity) {
+    const changes = {
+      _id: item.id,
+      "system.quantity": quantity,
+      [`flags.${Constants.MODULE_ID}.${SPENT_FLAG}`]: false
+    };
+    const uses = item.system.uses;
+    if (uses?.spent > 0 && uses.spent === uses.max) {
+      changes["system.uses.spent"] = 0;
+    }
+    try {
+      await actor.updateEmbeddedDocuments("Item", [changes]);
+      const restored = actor.items.get(item.id);
+      return restored?.system.quantity === quantity && restored.flags?.[Constants.MODULE_ID]?.[SPENT_FLAG] === false;
+    } catch (error) {
+      Logger.warn("Could not restore the restocked item.", error);
+      return false;
     }
   }
 

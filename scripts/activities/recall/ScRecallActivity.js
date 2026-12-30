@@ -43,8 +43,8 @@ export class ScRecallActivity extends dnd5e.documents.activity.ActivityMixin(ScR
   }
 
   async refund(consumed) {
-    await ScDeferredItemDestroy.prepareRefund(this.actor, consumed);
-    return super.refund(consumed);
+    const refund = await ScDeferredItemDestroy.prepareRefund(this.actor, consumed);
+    return super.refund(refund);
   }
 
   async _finalizeUsage(config, results) {

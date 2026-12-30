@@ -18,6 +18,9 @@ import {
 
 const QUERY_ID = "sc-more-activities.canvasOperation";
 const QUERY_TIMEOUT = 30000;
+// The GM stops creating requested walls well before the sender gives up, which
+// leaves time to answer: a sender who gave up takes the cost back.
+const WALL_REQUEST_LIFETIME = 20000;
 // Measured distances are compared with this slack so float noise in a grid
 // measurement never pushes an exact landing over the chosen distance.
 const DISTANCE_TOLERANCE = 1e-6;
@@ -868,7 +871,8 @@ export class ScCanvasActivityService {
     }
 
     try {
-      return await gm.query(QUERY_ID, request, { timeout: QUERY_TIMEOUT });
+      const expiresAt = game.time.serverTime + WALL_REQUEST_LIFETIME;
+      return await gm.query(QUERY_ID, { ...request, expiresAt }, { timeout: QUERY_TIMEOUT });
     } catch (error) {
       Logger.error("Could not request GM canvas operation.", error);
       return ScCanvasActivityService.#failure(
@@ -1030,6 +1034,13 @@ export class ScCanvasActivityService {
       return operation;
     }
 
+    if (payload.expiresAt < game.time?.serverTime) {
+      return ScCanvasActivityService.#failure(
+        "SCMOREACTIVITIES.Activities.Canvas.Warning.InvalidRequest",
+        "The canvas operation request is no longer valid."
+      );
+    }
+
     // The createWall hook in ScWallCompanions draws the visuals from these flags.
     ScWallCompanions.decorate(operation.walls, ScWallConfig.fromActivity(activity), scene);
     Hooks.callAll(HOOKS.PREPARE_WALL_DOCUMENTS, {
@@ -1038,7 +1049,13 @@ export class ScCanvasActivityService {
       user,
       walls: operation.walls
     });
-    await scene.createEmbeddedDocuments("Wall", operation.walls, { isUndo: true });
+    const created = await scene.createEmbeddedDocuments("Wall", operation.walls, { isUndo: true });
+    if (!created.length) {
+      return ScCanvasActivityService.#failure(
+        "SCMOREACTIVITIES.Activities.ScWall.Warning.CreationRejected",
+        "No walls were created."
+      );
+    }
     return {
       ok: true,
       count: operation.requestedWallCount ?? operation.walls.length,

@@ -26,16 +26,19 @@ export class ScWallPlacementApp extends HandlebarsApplicationMixin(ApplicationV2
     }
   };
 
+  #submit;
+  #resolvePlacement;
+  #rejectPlacement;
+  #closing;
+
   constructor(activity, options = {}) {
-    const { settlement = null, ...applicationOptions } = options;
     super({
       window: {
         title: Constants.localize("SCMOREACTIVITIES.Activities.ScWall.App.Title", "Wall Placement")
       },
-      ...applicationOptions
+      ...options
     });
     this.activity = activity;
-    this.settlement = settlement;
     this.config = ScWallConfig.fromActivity(activity);
     this.allWalls = [];
     this.placementPoints = [];
@@ -57,6 +60,21 @@ export class ScWallPlacementApp extends HandlebarsApplicationMixin(ApplicationV2
     this.selectedFacing = this.config.facing === "any" ? "away" : this.config.facing;
     this.pendingCircularDrag = null;
     this.minimizedWindows = null;
+  }
+
+  /** Waits for the preview to close or a submitted placement to finish. */
+  async place(submit) {
+    this.#submit = submit;
+    const result = new Promise((resolve, reject) => {
+      this.#resolvePlacement = resolve;
+      this.#rejectPlacement = reject;
+    });
+    try {
+      const [placement] = await Promise.all([result, this.render({ force: true })]);
+      return placement;
+    } finally {
+      await this.close();
+    }
   }
 
   async _prepareContext() {
@@ -152,20 +170,24 @@ export class ScWallPlacementApp extends HandlebarsApplicationMixin(ApplicationV2
   }
 
   async close(options = {}) {
-    // Backing out of the placement must stop a chain waiting on it.
-    this.settlement?.cancelIfPending("wall-canceled");
-    // Flagged before the first await so a submission still in flight knows not
-    // to re-render a window that is already going away.
+    if (this.isClosing) {
+      return this.#closing;
+    }
     this.isClosing = true;
     this.#stopCanvasListener();
     this.#destroyPreviewGraphics();
     ScDocumentWindowMinimizer.restoreWindows(this.minimizedWindows ?? []);
     this.minimizedWindows = null;
-    await super.close(options);
+    this.#closing = super.close(options);
+    // The request still owns the outcome if the user closes during submission.
+    if (!this.isSubmitting) {
+      this.#resolvePlacement?.(null);
+    }
+    return this.#closing;
   }
 
   async #togglePlacement() {
-    if (!this.#placementSceneIsActive() || this.isSubmitting) {
+    if (this.isClosing || !this.#placementSceneIsActive() || this.isSubmitting) {
       return;
     }
 
@@ -372,7 +394,7 @@ export class ScWallPlacementApp extends HandlebarsApplicationMixin(ApplicationV2
       return;
     }
 
-    const finished = await this.#finishCurrentWall();
+    const finished = this.#finishCurrentWall();
     if (!finished) {
       return;
     }
@@ -381,56 +403,37 @@ export class ScWallPlacementApp extends HandlebarsApplicationMixin(ApplicationV2
   }
 
   async #finishWall() {
-    if (this.isSubmitting || !this.#placementSceneIsActive()) {
+    if (!this.#submit || this.isSubmitting || this.isClosing || !this.#placementSceneIsActive()) {
+      return;
+    }
+    if (this.placementPoints.length >= 2 && !this.#finishCurrentWall()) {
+      return;
+    }
+    if (!this.allWalls.length) {
+      ui.notifications?.warn?.(Constants.localize(
+        "SCMOREACTIVITIES.Activities.ScWall.Warning.NoWalls",
+        "No walls to create."
+      ));
       return;
     }
 
     this.isSubmitting = true;
     this.#stopCanvasListener();
-    this.render();
 
     try {
-      if (this.placementPoints.length >= 2) {
-        const finished = await this.#finishCurrentWall();
-        if (!finished) {
-          return;
-        }
-      }
-
-      if (!this.allWalls.length) {
-        ui.notifications?.warn?.(Constants.localize(
-          "SCMOREACTIVITIES.Activities.ScWall.Warning.NoWalls",
-          "No walls to create."
-        ));
-        return;
-      }
-
-      const result = await ScCanvasActivityService.executeWallPlacement(this.activity, {
+      this.render();
+      const result = await this.#submit({
         facing: this.selectedFacing,
         originTokenId: this.originTokenId,
         walls: this.#wallsForRequest()
       });
-      if (result?.ok) {
-        // Settled before the close, so a chain resumes on the operation
-        // itself rather than on the reporting that follows it.
-        this.settlement?.complete({
-          canceled: false,
-          activity: { canceled: false, wallCount: result.count ?? 0, skipped: result.skipped ?? [] }
-        });
-        await this.close();
-      }
-    } finally {
-      // A refused placement or a throw from the service both leave the window
-      // open, so it has to become usable again instead of staying locked
-      // behind the submitting flag with every button disabled.
-      if (!this.isClosing) {
-        this.isSubmitting = false;
-        this.render();
-      }
+      this.#resolvePlacement(result);
+    } catch (error) {
+      this.#rejectPlacement(error);
     }
   }
 
-  async #finishCurrentWall() {
+  #finishCurrentWall() {
     if (this.placementPoints.length < 2) {
       ui.notifications?.warn?.(Constants.localize(
         "SCMOREACTIVITIES.Activities.ScWall.Warning.NeedTwoPoints",

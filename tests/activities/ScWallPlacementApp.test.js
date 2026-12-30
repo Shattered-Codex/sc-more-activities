@@ -205,14 +205,12 @@ function installPlacementGlobals(t) {
   const originals = {
     getOriginTokenDocument: ScCanvasActivityService.getOriginTokenDocument,
     getOriginTokenObject: ScCanvasActivityService.getOriginTokenObject,
-    getTokenCenter: ScCanvasActivityService.getTokenCenter,
-    executeWallPlacement: ScCanvasActivityService.executeWallPlacement
+    getTokenCenter: ScCanvasActivityService.getTokenCenter
   };
 
   ScCanvasActivityService.getOriginTokenDocument = () => origin;
   ScCanvasActivityService.getOriginTokenObject = () => origin;
   ScCanvasActivityService.getTokenCenter = () => ({ x: 0, y: 0 });
-  ScCanvasActivityService.executeWallPlacement = async() => ({ ok: false });
 
   const warnings = [];
   const previousWarn = ui.notifications.warn;
@@ -251,50 +249,49 @@ async function placeTwoPointWall(app, stageHandlers) {
   assert.equal(app.placementPoints.length, 2);
 }
 
-test("unlocks the window when the wall placement throws", async(t) => {
+test("closes the window and rejects the use when submission throws", async(t) => {
   const { stageHandlers } = installPlacementGlobals(t);
-  ScCanvasActivityService.executeWallPlacement = async() => {
-    throw new Error("wall creation failed");
-  };
-
   const app = new ScWallPlacementApp({ wall: { ...WALL_CONFIG } });
+  const result = app.place(async() => { throw new Error("wall creation failed"); });
+  const rejected = assert.rejects(result, /wall creation failed/);
+
   await placeTwoPointWall(app, stageHandlers);
-
-  await assert.rejects(() => app.buttonHandlers.get(".sc-ma-wall-finish:click")());
-
-  // Leaving the flag set disables every button on a window that is still open,
-  // with no way to retry or place another wall.
-  assert.equal(app.isSubmitting, false);
-  assert.equal(app.closed, false);
+  await app.buttonHandlers.get(".sc-ma-wall-finish:click")();
+  await rejected;
+  assert.equal(app.closed, true);
 });
 
-test("unlocks the window when the wall placement is refused", async(t) => {
+test("closes the window and returns the refusal", async(t) => {
   const { stageHandlers } = installPlacementGlobals(t);
   const app = new ScWallPlacementApp({ wall: { ...WALL_CONFIG } });
+  const refusal = { ok: false };
+  const result = app.place(async() => refusal);
+
   await placeTwoPointWall(app, stageHandlers);
-
   await app.buttonHandlers.get(".sc-ma-wall-finish:click")();
-
-  assert.equal(app.isSubmitting, false);
-  assert.equal(app.closed, false);
+  assert.equal(await result, refusal);
+  assert.equal(app.closed, true);
 });
 
 test("commits a short path in up-to panel mode and retains the fixed default", async(t) => {
   const { stageHandlers, warnings } = installPlacementGlobals(t);
   const wall = { ...WALL_CONFIG, wallType: "panels", panelSize: "10" };
   const fixed = new ScWallPlacementApp({ wall });
+  const fixedResult = fixed.place(async() => ({ ok: true }));
   await placeTwoPointWall(fixed, stageHandlers);
   await fixed.buttonHandlers.get(".sc-ma-wall-finish:click")();
   assert.equal(fixed.allWalls.length, 0);
   assert.ok(warnings.includes("No valid wall segments could be created."));
   await fixed.close();
+  assert.equal(await fixedResult, null);
 
   const flexible = new ScWallPlacementApp({ wall: { ...wall, panelLengthMode: "upTo" } });
+  const flexibleResult = flexible.place(async() => ({ ok: true }));
   await placeTwoPointWall(flexible, stageHandlers);
   await flexible.buttonHandlers.get(".sc-ma-wall-finish:click")();
   assert.deepEqual(flexible.allWalls[0].segments, [{ x1: 0, y1: 0, x2: 100, y2: 0 }]);
   assert.equal((await flexible._prepareContext()).panelLengthMode, "upTo");
-  await flexible.close();
+  assert.deepEqual(await flexibleResult, { ok: true });
 });
 
 test("warns instead of swallowing a placement click that maps to no position", async(t) => {
@@ -367,4 +364,57 @@ test("minimizes the placement window while placing and restores it when placing 
   await viewHandlers.get("contextmenu")({ preventDefault() {}, stopPropagation() {} });
   assert.equal(app.isPlacing, false);
   assert.equal(app.minimized, false);
+});
+
+for (const ok of [true, false]) {
+  test(`closing during a submission waits for its outcome (${ok ? "placed" : "refused"})`, async(t) => {
+    const { stageHandlers } = installPlacementGlobals(t);
+    const app = new ScWallPlacementApp({ wall: { ...WALL_CONFIG } });
+    let answer;
+    let settled = false;
+    const result = app.place(() => new Promise((resolve) => { answer = resolve; }));
+    result.then(() => { settled = true; });
+    await placeTwoPointWall(app, stageHandlers);
+
+    const finishing = app.buttonHandlers.get(".sc-ma-wall-finish:click")();
+    await Promise.all([app.close(), app.close()]);
+    assert.equal(settled, false, "the walls may still be created");
+
+    answer({ ok, count: 1 });
+    await finishing;
+    assert.deepEqual(await result, { ok, count: 1 });
+  });
+}
+
+test("closing a draft settles without submitting, even if Finish is already queued", async(t) => {
+  const { stageHandlers } = installPlacementGlobals(t);
+  const app = new ScWallPlacementApp({ wall: { ...WALL_CONFIG } });
+  const submit = t.mock.fn(async() => ({ ok: true }));
+  const result = app.place(submit);
+  await placeTwoPointWall(app, stageHandlers);
+
+  await Promise.all([app.close(), app.buttonHandlers.get(".sc-ma-wall-finish:click")()]);
+  assert.equal(await result, null);
+  await app.buttonHandlers.get(".sc-ma-wall-place:click")();
+  assert.equal(stageHandlers.size, 0);
+  assert.equal(submit.mock.callCount(), 0);
+});
+
+test("cancel does not settle the use before the Foundry window finishes closing", async(t) => {
+  installPlacementGlobals(t);
+  const app = new ScWallPlacementApp({ wall: { ...WALL_CONFIG } });
+  let finishClose;
+  t.mock.method(ApplicationV2.prototype, "close", () => new Promise((resolve) => {
+    finishClose = resolve;
+  }));
+  const result = app.place(async() => ({ ok: true }));
+  const closing = app.close();
+  let settled = false;
+  result.then(() => { settled = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+
+  finishClose();
+  await closing;
+  assert.equal(await result, null);
 });

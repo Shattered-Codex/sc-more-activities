@@ -43,8 +43,8 @@ export class ScIdentifyActivity extends dnd5e.documents.activity.ActivityMixin(S
   }
 
   async refund(consumed) {
-    await ScDeferredItemDestroy.prepareRefund(this.actor, consumed);
-    return super.refund(consumed);
+    const refund = await ScDeferredItemDestroy.prepareRefund(this.actor, consumed);
+    return super.refund(refund);
   }
 
   async _finalizeUsage(config, results) {
