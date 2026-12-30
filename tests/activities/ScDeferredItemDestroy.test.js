@@ -122,8 +122,8 @@ test("dnd5e records the deletion as usual, so a refund brings the scroll back as
  * way: it recreates what was deleted, but skips an id that is still taken.
  */
 async function refundFromCard(actor, deltas) {
-  await ScDeferredItemDestroy.prepareRefund(actor, deltas);
-  await actor.createEmbeddedDocuments("Item", deltas.deleted.filter((data) => !actor.items.has(data._id)));
+  const refund = await ScDeferredItemDestroy.prepareRefund(actor, deltas);
+  await actor.createEmbeddedDocuments("Item", refund.deleted.filter((data) => !actor.items.has(data._id)));
 }
 
 test("a refund while the use is still going brings the scroll back, and the end of the use leaves it", async() => {
@@ -281,4 +281,62 @@ test("an unlinked token's scroll is matched through the ActorDelta it is deleted
   assert.ok(actor.items.has("scroll"));
   await ScDeferredItemDestroy.release(config);
   assert.equal(actor.items.has("scroll"), false);
+});
+
+test("copies added while the spent item is held stay, unspent", async() => {
+  const { actor, activity } = setup();
+  const config = ScDeferredItemDestroy.usage();
+  await ScDeferredItemDestroy.consume(activity, config, spendLastScroll(actor));
+
+  actor.items.get("scroll").system.quantity += 1;
+  await ScDeferredItemDestroy.release(config);
+
+  const kept = actor.items.get("scroll");
+  assert.equal(kept?.system.quantity, 1);
+  assert.equal(kept.system.uses.spent, 0);
+  assert.equal(kept.flags[MODULE].spentByUse, false);
+});
+
+test("a refund adds to the copies restocked while the spent item is held", async() => {
+  const { actor, activity } = setup();
+  const config = ScDeferredItemDestroy.usage();
+  const { deltas } = await ScDeferredItemDestroy.consume(activity, config, spendLastScroll(actor));
+  actor.items.get("scroll").system.quantity += 1;
+
+  const otherItem = { _id: "other", system: { quantity: 1 } };
+  const refund = await ScDeferredItemDestroy.prepareRefund(actor, {
+    ...deltas,
+    deleted: [...deltas.deleted, otherItem]
+  });
+  await ScDeferredItemDestroy.release(config);
+  // Older dnd5e attempts to create every entry, including an existing ID.
+  assert.deepEqual(refund.deleted, [otherItem]);
+  assert.equal(actor.items.get("scroll").system.quantity, 2);
+  assert.equal(actor.items.get("scroll").system.uses.spent, 0);
+});
+
+test("a spent-marker update vetoed by a hook does not leave a usable copy behind", async(t) => {
+  const { actor, activity } = setup();
+  t.mock.method(actor, "updateEmbeddedDocuments", async() => []);
+  const config = ScDeferredItemDestroy.usage();
+
+  await ScDeferredItemDestroy.consume(activity, config, spendLastScroll(actor));
+  await ScDeferredItemDestroy.release(config);
+
+  assert.equal(actor.items.has("scroll"), false);
+});
+
+test("release preserves the uses already spent on a restocked copy", async() => {
+  const { actor, activity } = setup();
+  const item = actor.items.get("scroll");
+  item.system.uses.max = 2;
+  const config = ScDeferredItemDestroy.usage();
+  await ScDeferredItemDestroy.consume(activity, config, spendLastScroll(actor));
+
+  item.system.quantity = 1;
+  item.system.uses.spent = 1;
+  await ScDeferredItemDestroy.release(config);
+
+  assert.equal(item.system.uses.spent, 1);
+  assert.equal(item.flags[MODULE].spentByUse, false);
 });
